@@ -1,0 +1,4 @@
+veri/
+.venv/
+.idea/
+*.pkl
