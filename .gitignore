@@ -1,4 +1,17 @@
+# Veri Seti (En kritik kısım, GitHub'a gitmemeli)
 veri/
+dataset/
+
+# Python ve IDE Dosyaları
 .venv/
 .idea/
+__pycache__/
+*.py[cod]
+
+# Büyük Veri ve Model Dosyaları
 *.pkl
+*.npy
+*.mat
+
+# Rapor Görselleri (İstersen bunları push edebilirsin, kalabilir)
+# reports/

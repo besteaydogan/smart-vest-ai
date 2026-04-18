@@ -2,17 +2,37 @@ import numpy as np
 import matplotlib.pyplot as plt
 from scipy.signal import butter, filtfilt
 import os
+from pathlib import Path
+
+# -----------------------------------------------
+# 0. Dinamik Klasör Yapılandırması
+# -----------------------------------------------
+BASE_DIR = Path(__file__).resolve().parent
+
+# Sadece ana 'veri' klasörünü hedefliyoruz.
+# İçindeki alt klasörleri (sisfall, SisFall_dataset, SA01, SA02 vb.) kod otomatik tarayacak.
+ana_klasor = BASE_DIR / "veri"
+
+# Klasör kontrolü
+if not ana_klasor.exists():
+    print(f"❌ HATA: 'veri' klasörü bulunamadı!")
+    print(f"Aranan konum: {ana_klasor}")
+    print("Lütfen projenin içinde 'veri' klasörü olduğundan emin ol.")
+    exit()
 
 def sisfall_oku(dosya_yolu):
     veriler = []
-    with open(dosya_yolu, 'r') as f:
-        for satir in f:
-            satir = satir.strip().replace(';', '')
-            if satir == '':
-                continue
-            degerler = [float(x) for x in satir.split(',')]
-            if len(degerler) == 9:
-                veriler.append(degerler)
+    try:
+        with open(dosya_yolu, 'r') as f:
+            for satir in f:
+                satir = satir.strip().replace(';', '')
+                if not satir:
+                    continue
+                degerler = [float(x) for x in satir.split(',')]
+                if len(degerler) == 9:
+                    veriler.append(degerler)
+    except Exception as e:
+        print(f"Dosya okuma hatası ({dosya_yolu.name}): {e}")
     return np.array(veriler)
 
 def ham_cevir(ham):
@@ -25,19 +45,15 @@ def butterworth_filtre(veri, cutoff=10, fs=200, order=4):
     return filtfilt(b, a, veri)
 
 def vektor_ivme(veri):
+    # ADXL345 sensör verileri (3, 4, 5. sütunlar)
     x = ham_cevir(veri[:, 3])
     y = ham_cevir(veri[:, 4])
     z = ham_cevir(veri[:, 5])
     toplam = np.sqrt(x**2 + y**2 + z**2)
-    # Yerçekimini çıkar
-    dinamik = toplam - np.mean(toplam)
-    return dinamik
+    return toplam - np.mean(toplam)
 
-def fsm_dusme_tespit(ivme_f, fs=200, esik=20.0, sure_esigi=3):
-    NORMAL = 0
-    SUPHE  = 1
-    DUSME  = 2
-
+def fsm_dusme_tespit(ivme_f, fs=200, esik=10.0, sure_esigi=3):
+    NORMAL, SUPHE, DUSME = 0, 1, 2
     durum = NORMAL
     suphe_sayaci = 0
     tespit_zamanlari = []
@@ -51,7 +67,6 @@ def fsm_dusme_tespit(ivme_f, fs=200, esik=20.0, sure_esigi=3):
                 durum = SUPHE
                 suphe_sayaci = 1
             durum_listesi.append(0)
-
         elif durum == SUPHE:
             if deger > esik:
                 suphe_sayaci += 1
@@ -62,120 +77,70 @@ def fsm_dusme_tespit(ivme_f, fs=200, esik=20.0, sure_esigi=3):
                 durum = NORMAL
                 suphe_sayaci = 0
             durum_listesi.append(1)
-
         elif durum == DUSME:
             durum_listesi.append(2)
             if deger < esik:
                 durum = NORMAL
                 suphe_sayaci = 0
-
     return tespit_zamanlari, durum_listesi
 
 # -----------------------------------------------
-# Ayarlar
+# Dosyaları Listele ve Analiz Et
 # -----------------------------------------------
-ana_klasor = r"C:\Users\user\PycharmProjects\akilli_yelek\veri\sisfall\SisFall_dataset\SA01"
-fs   = 200
-esik = 10.0
+fs, esik = 200, 10.0
 
-dusme_dosyalar  = []
-normal_dosyalar = []
+# rglob kullanarak 'veri' klasörünün içindeki ve alt klasörlerindeki tüm dosyaları buluyoruz
+dusme_dosyalar = list(ana_klasor.rglob("F*.txt"))
+normal_dosyalar = list(ana_klasor.rglob("D*.txt"))
 
-for dosya in os.listdir(ana_klasor):
-    if dosya.endswith('.txt'):
-        if dosya.startswith('F'):
-            dusme_dosyalar.append(os.path.join(ana_klasor, dosya))
-        elif dosya.startswith('D'):
-            normal_dosyalar.append(os.path.join(ana_klasor, dosya))
+print(f"📁 Bulunan Toplam Dosyalar: {len(dusme_dosyalar)} Düşme, {len(normal_dosyalar)} Normal")
 
-print(f"Toplam dusme dosyasi:  {len(dusme_dosyalar)}")
-print(f"Toplam normal dosyasi: {len(normal_dosyalar)}")
+if len(dusme_dosyalar) == 0 and len(normal_dosyalar) == 0:
+    print("⚠️ HATA: 'veri' klasörünün içinde (veya alt klasörlerinde) hiç .txt dosyası bulunamadı.")
+    exit()
 
-# -----------------------------------------------
-# Düşme dosyalarını test et
-# -----------------------------------------------
-dusme_dogru   = 0
-dusme_kacirdi = 0
+def test_et(dosya_listesi):
+    dogru, yanlis = 0, 0
+    for dosya in dosya_listesi:
+        veri = sisfall_oku(dosya)
+        if len(veri) == 0: continue
+        ivme_f = butterworth_filtre(vektor_ivme(veri), fs=fs)
+        tespitler, _ = fsm_dusme_tespit(ivme_f, fs=fs, esik=esik)
+        if len(tespitler) > 0:
+            dogru += 1
+        else:
+            yanlis += 1
+    return dogru, yanlis
 
-for dosya in dusme_dosyalar:
-    veri   = sisfall_oku(dosya)
-    ivme   = vektor_ivme(veri)          # ✅ 3 eksen
-    ivme_f = butterworth_filtre(ivme, fs=fs)
-    tespitler, _ = fsm_dusme_tespit(ivme_f, fs=fs, esik=esik)
-
-    if len(tespitler) > 0:
-        dusme_dogru += 1
-    else:
-        dusme_kacirdi += 1
-
-# -----------------------------------------------
-# Normal dosyaları test et
-# -----------------------------------------------
-yanlis_alarm = 0
-dogru_normal = 0
-
-for dosya in normal_dosyalar:
-    veri   = sisfall_oku(dosya)
-    ivme   = vektor_ivme(veri)          # ✅ 3 eksen
-    ivme_f = butterworth_filtre(ivme, fs=fs)
-    tespitler, _ = fsm_dusme_tespit(ivme_f, fs=fs, esik=esik)
-
-    if len(tespitler) > 0:
-        yanlis_alarm += 1
-    else:
-        dogru_normal += 1
+print("\nVeriler analiz ediliyor, lütfen bekleyin...")
+d_dogru, d_kacan = test_et(dusme_dosyalar)
+n_alarm, n_dogru = test_et(normal_dosyalar)
 
 # -----------------------------------------------
 # Sonuçlar
 # -----------------------------------------------
-toplam_dusme  = dusme_dogru + dusme_kacirdi
-toplam_normal = yanlis_alarm + dogru_normal
+print("\n========== FSM ANALİZ SONUÇLARI ==========")
+print(f"Düşme Yakalama: {d_dogru}/{len(dusme_dosyalar)}")
+print(f"Normal Hareket: {n_dogru}/{len(normal_dosyalar)}")
+print(f"Yanlış Alarm:   {n_alarm}")
 
-duyarlilik = (dusme_dogru / toplam_dusme) * 100
-ozgulluk   = (dogru_normal / toplam_normal) * 100
-dogruluk   = ((dusme_dogru + dogru_normal) / (toplam_dusme + toplam_normal)) * 100
+if len(dusme_dosyalar) > 0:
+    # Grafik için rastgele ilk düşme dosyasını kullan
+    ornek = dusme_dosyalar[0]
+    ivme_f = butterworth_filtre(vektor_ivme(sisfall_oku(ornek)), fs=fs)
+    t = np.arange(len(ivme_f)) / fs
+    tespitler, durumlar = fsm_dusme_tespit(ivme_f, fs=fs, esik=esik)
 
-print("\n========== SONUCLAR ==========")
-print(f"Dusme dosyalari:   {toplam_dusme}")
-print(f"  Dogru tespit:    {dusme_dogru}")
-print(f"  Kacirilan:       {dusme_kacirdi}")
-print(f"\nNormal dosyalar:   {toplam_normal}")
-print(f"  Dogru normal:    {dogru_normal}")
-print(f"  Yanlis alarm:    {yanlis_alarm}")
-print(f"\n--- PERFORMANS ---")
-print(f"Duyarlilik:  {duyarlilik:.1f}%  (dusen kisiler dogru tespit)")
-print(f"Ozgulluk:    {ozgulluk:.1f}%  (normal hareketleri dogru ayirt)")
-print(f"Dogruluk:    {dogruluk:.1f}%  (genel basari)")
+    plt.figure(figsize=(12, 6))
+    plt.subplot(2, 1, 1)
+    plt.plot(t, ivme_f, 'r', label='Filtreli İvme')
+    plt.axhline(y=esik, color='k', linestyle='--', label='Eşik')
+    plt.title(f"Örnek Analiz: {ornek.name}")
+    plt.legend()
 
-# -----------------------------------------------
-# Grafik — ilk düşme dosyasını göster
-# -----------------------------------------------
-ornek_dosya = dusme_dosyalar[0]
-veri   = sisfall_oku(ornek_dosya)
-ivme   = vektor_ivme(veri)              # ✅ 3 eksen
-ivme_f = butterworth_filtre(ivme, fs=fs)
-t      = np.arange(len(ivme_f)) / fs
-tespitler, durum_listesi = fsm_dusme_tespit(ivme_f, fs=fs, esik=esik)
-
-fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
-
-ax1.plot(t, ivme_f, color='red', linewidth=0.8, label='Filtrelenmis ivme (3 eksen)')
-ax1.axhline(y=esik, color='black', linestyle='--', label=f'Esik +{esik}')
-for an in tespitler:
-    ax1.axvline(x=an, color='darkred', linewidth=2)
-    ax1.annotate('TESPIT!', xy=(an, esik+1), fontsize=9,
-                color='darkred', fontweight='bold')
-ax1.set_title(f'FSM Algoritmasi (3 Eksen) — {os.path.basename(ornek_dosya)}')
-ax1.set_ylabel('Ivme Buyuklugu (m/s2)')
-ax1.legend()
-ax1.grid(True)
-
-ax2.plot(t, durum_listesi, color='darkorange', linewidth=1.5)
-ax2.set_yticks([0, 1, 2])
-ax2.set_yticklabels(['Normal', 'Suphe', 'Dusme!'])
-ax2.set_title('FSM Durumu')
-ax2.set_xlabel('Zaman (saniye)')
-ax2.grid(True)
-
-plt.tight_layout()
-plt.show()
+    plt.subplot(2, 1, 2)
+    plt.plot(t, durumlar, 'orange')
+    plt.yticks([0, 1, 2], ['Normal', 'Şüphe', 'Düşme'])
+    plt.xlabel("Zaman (sn)")
+    plt.tight_layout()
+    plt.show()

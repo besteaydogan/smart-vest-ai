@@ -1,70 +1,52 @@
 import numpy as np
 import os
-from scipy.signal import butter, filtfilt
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report, confusion_matrix
 import matplotlib.pyplot as plt
+import joblib
+from pathlib import Path  # Sadece bu eklendi (Dinamik yollar için)
 
 # -----------------------------------------------
-# Fonksiyonlar
+# 1. Merkezi Kütüphaneden Fonksiyonları Çek
 # -----------------------------------------------
-def sisfall_oku(dosya_yolu):
-    veriler = []
-    with open(dosya_yolu, 'r') as f:
-        for satir in f:
-            satir = satir.strip().replace(';', '')
-            if satir == '':
-                continue
-            degerler = [float(x) for x in satir.split(',')]
-            if len(degerler) == 9:
-                veriler.append(degerler)
-    return np.array(veriler)
+from utils import sisfall_oku, butterworth_filtre, vektor_ivme
 
-def ham_cevir(ham):
-    return (ham / 4096.0) * 9.8
-
-def butterworth_filtre(veri, cutoff=10, fs=200, order=4):
-    nyquist = fs / 2
-    normal_cutoff = cutoff / nyquist
-    b, a = butter(order, normal_cutoff, btype='low')
-    return filtfilt(b, a, veri)
-
-def vektor_ivme(veri):
-    x = ham_cevir(veri[:, 3])
-    y = ham_cevir(veri[:, 4])
-    z = ham_cevir(veri[:, 5])
-    toplam = np.sqrt(x**2 + y**2 + z**2)
-    return toplam - np.mean(toplam)
-
+# -----------------------------------------------
+# 2. Özellik Çıkarma
+# (Not: Aşama 3'te 28 özelliğe çıkıp utils.py'ye taşınacak)
+# -----------------------------------------------
 def ozellik_cikar(ivme_f):
-    # ML modeli ham veriyle değil, özelliklerle çalışır
-    # Her dosyadan 8 özellik çıkarıyoruz
     return [
         np.mean(ivme_f),           # ortalama
         np.std(ivme_f),            # standart sapma
         np.max(ivme_f),            # maksimum
         np.min(ivme_f),            # minimum
-        np.max(ivme_f) - np.min(ivme_f),  # aralık
+        np.max(ivme_f) - np.min(ivme_f),  # aralik
         np.percentile(ivme_f, 75) - np.percentile(ivme_f, 25),  # IQR
-        np.mean(np.abs(ivme_f)),   # ortalama mutlak değer
+        np.mean(np.abs(ivme_f)),   # ortalama mutlak deger
         np.sum(ivme_f**2) / len(ivme_f),  # enerji
     ]
 
 # -----------------------------------------------
-# Veri hazırlama
+# 3. Veri Hazırlama (DOSYA YOLLARI REVİZE EDİLDİ)
 # -----------------------------------------------
-ana_klasor = r"C:\Users\user\PycharmProjects\akilli_yelek\veri\sisfall\SisFall_dataset\SA01"
+BASE_DIR = Path(__file__).resolve().parent
+VERI_DIR = BASE_DIR / "veri"
+MODELS_DIR = BASE_DIR / "models"
+
+# models klasörü yoksa otomatik oluşturur
+MODELS_DIR.mkdir(exist_ok=True)
+
 fs = 200
 
 X = []  # özellikler
 y = []  # etiketler (1=düşme, 0=normal)
 
-for dosya in os.listdir(ana_klasor):
-    if not dosya.endswith('.txt'):
-        continue
+# rglob ile veri klasöründeki tüm txt'leri buluyoruz (Alt klasörlerde olsa bile)
+for dosya_yolu in VERI_DIR.rglob("*.txt"):
+    dosya = dosya_yolu.name
 
-    dosya_yolu = os.path.join(ana_klasor, dosya)
     veri = sisfall_oku(dosya_yolu)
 
     if len(veri) == 0:
@@ -90,9 +72,8 @@ print(f"Normal ornekleri:   {sum(y == 0)}")
 print(f"Ozellik sayisi:     {X.shape[1]}")
 
 # -----------------------------------------------
-# Eğitim / Test ayrımı
+# 4. Eğitim / Test Ayrımı
 # -----------------------------------------------
-# %80 eğitim, %20 test
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.2, random_state=42, stratify=y
 )
@@ -101,10 +82,10 @@ print(f"\nEgitim seti: {len(X_train)} ornek")
 print(f"Test seti:   {len(X_test)} ornek")
 
 # -----------------------------------------------
-# Model eğitimi
+# 5. Model Eğitimi
 # -----------------------------------------------
 model = RandomForestClassifier(
-    n_estimators=100,   # 100 karar ağacı
+    n_estimators=100,
     random_state=42,
     max_depth=10
 )
@@ -114,16 +95,15 @@ model.fit(X_train, y_train)
 print("Model egitimi tamamlandi!")
 
 # -----------------------------------------------
-# Test ve sonuçlar
+# 6. Test ve Sonuçlar
 # -----------------------------------------------
 y_tahmin = model.predict(X_test)
 
 print("\n========== MODEL PERFORMANSI ==========")
-print(classification_report(y_test, y_tahmin,
-      target_names=['Normal', 'Dusme']))
+print(classification_report(y_test, y_tahmin, target_names=['Normal', 'Dusme']))
 
 # -----------------------------------------------
-# Karmaşıklık matrisi (Confusion Matrix)
+# 7. Karmaşıklık Matrisi (Confusion Matrix)
 # -----------------------------------------------
 cm = confusion_matrix(y_test, y_tahmin)
 
@@ -141,16 +121,16 @@ ax.set_title('Karmasiklik Matrisi')
 for i in range(2):
     for j in range(2):
         ax.text(j, i, str(cm[i, j]),
-               ha='center', va='center',
-               fontsize=16, fontweight='bold',
-               color='white' if cm[i, j] > cm.max()/2 else 'black')
+                ha='center', va='center',
+                fontsize=16, fontweight='bold',
+                color='white' if cm[i, j] > cm.max()/2 else 'black')
 
 plt.colorbar(im)
 plt.tight_layout()
 plt.show()
 
 # -----------------------------------------------
-# Özellik önemi
+# 8. Özellik Önemi Grafiği
 # -----------------------------------------------
 ozellik_isimleri = [
     'Ortalama', 'Std Sapma', 'Maksimum', 'Minimum',
@@ -168,14 +148,14 @@ ax.grid(True, axis='x')
 plt.tight_layout()
 plt.show()
 
-import joblib
+# -----------------------------------------------
+# 9. Modeli Kaydetme (YOL REVİZE EDİLDİ)
+# -----------------------------------------------
+model_yolu = MODELS_DIR / 'dusme_modeli.pkl'
 
-# Modeli kaydet
-joblib.dump(model, 'dusme_modeli.pkl')
-print("\nModel kaydedildi: dusme_modeli.pkl")
+joblib.dump(model, model_yolu)
+print(f"\nModel kaydedildi: {model_yolu}")
 
-# Test: modeli tekrar yükle ve tahmin yap
-model_yukle = joblib.load('dusme_modeli.pkl')
+model_yukle = joblib.load(model_yolu)
 test_tahmini = model_yukle.predict(X_test)
-print(f"Model yuklendi ve test edildi!")
 print(f"Dogru tahmin sayisi: {sum(test_tahmini == y_test)}/{len(y_test)}")
