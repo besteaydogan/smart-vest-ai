@@ -1,132 +1,117 @@
+import os
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.signal import butter, filtfilt
 
 # -----------------------------------------------
-# Veriyi tekrar üret ve filtrele
+# DYNAMIC PATH CONFIGURATION (PyCharm Ready)
 # -----------------------------------------------
-fs = 100
-t = np.arange(0, 10, 1/fs)
+# Automatically gets the directory where this script is located
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+OUTPUT_DIR = os.path.join(BASE_DIR, "results")
 
-yurume = np.sin(2 * np.pi * 2 * t) * 1.5
-oturma = np.random.normal(0, 0.1, len(t))
-dusme = np.zeros(len(t))
-dusme[int(7*fs):int(7.5*fs)] = 8.0
-
-ivme = np.zeros(len(t))
-ivme[:int(4*fs)]          = yurume[:int(4*fs)]
-ivme[int(4*fs):int(7*fs)] = oturma[int(4*fs):int(7*fs)]
-ivme[int(7*fs):]          = dusme[int(7*fs):]
-
-gurultu = np.random.normal(0, 0.2, len(t))
-ivme_gurultulu = ivme + gurultu
-
-def butterworth_filtre(veri, cutoff=10, fs=100, order=4):
-    nyquist = fs / 2
-    normal_cutoff = cutoff / nyquist
-    b, a = butter(order, normal_cutoff, btype='low')
-    return filtfilt(b, a, veri)
-
-ivme_f = butterworth_filtre(ivme_gurultulu)
+# Create results folder if it doesn't exist
+if not os.path.exists(OUTPUT_DIR):
+    os.makedirs(OUTPUT_DIR)
+    print(f"[INFO] Created directory: {OUTPUT_DIR}")
 
 # -----------------------------------------------
-# FSM (Sonlu Durum Makinesi) Düşme Tespiti
+# PARAMETERS & DATA GENERATION
 # -----------------------------------------------
-# Nasıl çalışır?
-# 1. Her veri noktasını sırayla incele
-# 2. Eşik değerini aşarsa → düşme şüphesi başlar
-# 3. Şüphe belirli süre devam ederse → DÜŞME tespit edildi!
+FS = 100
+T_STOP = 10
+time_axis = np.arange(0, T_STOP, 1 / FS)
 
-ESIK = 4.0          # ivme bu değeri aşarsa şüphe başlar (m/s²)
-SURE_ESIGI = 5      # kaç veri noktası üst üste aşmalı (5/100 = 0.05 sn)
 
-# FSM durumları
-NORMAL   = 0        # her şey normal
-SUPHE    = 1        # şüphe var, izliyoruz
-DUSME    = 2        # düşme tespit edildi!
+# Replicating signals for local environment
+def generate_synthetic_data(t, fs):
+    walking = np.sin(2 * np.pi * 2 * t) * 1.5
+    sitting = np.random.normal(0, 0.1, len(t))
+    fall = np.zeros(len(t))
+    fall[int(7 * fs):int(7.5 * fs)] = 8.0
 
-durum = NORMAL
-suphe_sayaci = 0
-tespit_zamanlari = []   # düşme tespit edilen anlar
+    combined = np.zeros(len(t))
+    combined[:int(4 * fs)] = walking[:int(4 * fs)]
+    combined[int(4 * fs):int(7 * fs)] = sitting[int(4 * fs):int(7 * fs)]
+    combined[int(7 * fs):] = fall[int(7 * fs):]
 
-durum_listesi = []      # her anın durumunu kaydet (grafik için)
+    noise = np.random.normal(0, 0.2, len(t))
+    return combined + noise
 
-for i in range(len(t)):
-    deger = abs(ivme_f[i])  # mutlak değer al (eksi olabilir)
 
-    if durum == NORMAL:
-        if deger > ESIK:
-            durum = SUPHE       # eşik aşıldı, şüphe moduna geç
-            suphe_sayaci = 1
-        durum_listesi.append(0)
+raw_acc = generate_synthetic_data(time_axis, FS)
 
-    elif durum == SUPHE:
-        if deger > ESIK:
-            suphe_sayaci += 1
-            if suphe_sayaci >= SURE_ESIGI:
-                durum = DUSME   # yeterince uzun sürdü → düşme!
-                tespit_zamanlari.append(t[i])
-                print(f"🚨 DÜŞME TESPİT EDİLDİ! Zaman: {t[i]:.2f} saniye")
-            durum_listesi.append(1)
+
+# -----------------------------------------------
+# SIGNAL PROCESSING & FSM LOGIC
+# -----------------------------------------------
+def low_pass_filter(data, cutoff=10, fs=100):
+    nyq = 0.5 * fs
+    low = cutoff / nyq
+    b, a = butter(4, low, btype='low')
+    return filtfilt(b, a, data)
+
+
+filtered_acc = low_pass_filter(raw_acc, fs=FS)
+
+# FSM Configuration
+ACC_LIMIT = 4.0
+DURATION_LIMIT = 5  # samples
+STATE_NORM, STATE_SUSP, STATE_FALL = 0, 1, 2
+
+curr_state = STATE_NORM
+cnt = 0
+detections = []
+history = []
+
+for i in range(len(time_axis)):
+    acc_val = abs(filtered_acc[i])
+
+    if curr_state == STATE_NORM:
+        if acc_val > ACC_LIMIT:
+            curr_state = STATE_SUSP
+            cnt = 1
+        history.append(STATE_NORM)
+
+    elif curr_state == STATE_SUSP:
+        if acc_val > ACC_LIMIT:
+            cnt += 1
+            if cnt >= DURATION_LIMIT:
+                curr_state = STATE_FALL
+                detections.append(time_axis[i])
         else:
-            durum = NORMAL      # kısa sürdü, yanlış alarm → normale dön
-            suphe_sayaci = 0
-            durum_listesi.append(0)
+            curr_state = STATE_NORM
+        history.append(STATE_SUSP)
 
-    elif durum == DUSME:
-        durum_listesi.append(2)
-        if deger < ESIK:
-            durum = NORMAL      # ivme normale döndü, sistemi sıfırla
-            suphe_sayaci = 0
+    elif curr_state == STATE_FALL:
+        history.append(STATE_FALL)
+        if acc_val < ACC_LIMIT:
+            curr_state = STATE_NORM
 
 # -----------------------------------------------
-# Grafik
+# EXPORTING RESULTS
 # -----------------------------------------------
-fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
+plt.figure(figsize=(10, 6))
+plt.plot(time_axis, filtered_acc, label='Filtered Signal')
+plt.axhline(y=ACC_LIMIT, color='r', linestyle='--', label='Threshold')
+plt.title("Smart Vest Local Testing - FSM Results")
+plt.xlabel("Time (s)")
+plt.ylabel("Acc (m/s²)")
+plt.legend()
 
-# Üst grafik: Filtrelenmiş ivme + eşik çizgisi
-ax1.plot(t, ivme_f, color='steelblue', linewidth=1.2, label='Filtrelenmiş ivme')
-ax1.axhline(y=ESIK,  color='red',    linestyle='--', linewidth=1.2, label=f'Eşik (+{ESIK})')
-ax1.axhline(y=-ESIK, color='red',    linestyle='--', linewidth=1.2, label=f'Eşik (-{ESIK})')
-ax1.axvspan(0, 4, alpha=0.1, color='green', label='Yürüme')
-ax1.axvspan(4, 7, alpha=0.1, color='blue',  label='Oturma')
-ax1.axvspan(7, 10, alpha=0.1, color='red',  label='Düşme')
+# SAVE PLOT DYNAMICALLY
+plot_path = os.path.join(OUTPUT_DIR, "fall_analysis_plot.png")
+plt.savefig(plot_path)
+print(f"✅ Analysis plot saved to: {plot_path}")
 
-# Tespit anlarını işaretle
-for an in tespit_zamanlari:
-    ax1.axvline(x=an, color='darkred', linewidth=2, linestyle='-')
-    ax1.annotate('🚨 TESPİT!', xy=(an, ESIK+0.5),
-                fontsize=9, color='darkred', fontweight='bold')
-
-ax1.set_title('Filtrelenmiş İvme ve Düşme Eşiği')
-ax1.set_ylabel('İvme (m/s²)')
-ax1.legend(loc='upper right', fontsize=8)
-ax1.grid(True)
-
-# Alt grafik: FSM durumu
-ax2.plot(t, durum_listesi, color='darkorange', linewidth=1.5, label='FSM Durumu')
-ax2.set_yticks([0, 1, 2])
-ax2.set_yticklabels(['Normal', 'Şüphe', 'Düşme!'])
-ax2.set_title('Algoritma Durumu (FSM)')
-ax2.set_xlabel('Zaman (saniye)')
-ax2.set_ylabel('Durum')
-ax2.legend()
-ax2.grid(True)
-
-plt.tight_layout()
 plt.show()
 
-# -----------------------------------------------
-# Sonuç özeti
-# -----------------------------------------------
-print("\n--- SONUÇ ÖZETİ ---")
-if tespit_zamanlari:
-    print(f"Toplam düşme tespiti: {len(tespit_zamanlari)}")
-    for i, an in enumerate(tespit_zamanlari):
-        print(f"  Düşme {i+1}: {an:.2f}. saniyede tespit edildi")
-    gercek_dusme = 7.0
-    gecikme = tespit_zamanlari[0] - gercek_dusme
-    print(f"Gecikme süresi: {gecikme:.2f} saniye")
-    print(f"(Düşme aslında 7.00 saniyede oldu)")
-else:
-    print("Hiç düşme tespit edilmedi!")
+# Export numeric summary
+summary_path = os.path.join(OUTPUT_DIR, "summary.txt")
+with open(summary_path, "w") as f:
+    f.write("--- FALL DETECTION SUMMARY ---\n")
+    f.write(f"Total detections: {len(detections)}\n")
+    for d in detections:
+        f.write(f"Fall timestamp: {d:.2f}s\n")
+
+print(f"✅ Summary report saved to: {summary_path}")
