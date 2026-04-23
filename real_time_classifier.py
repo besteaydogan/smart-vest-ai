@@ -2,104 +2,134 @@ import numpy as np
 import joblib
 from collections import deque
 import time
+import sys
 from pathlib import Path
 
-# Merkezden fonksiyonları çek
+# -----------------------------------------------
+# 1. Central Utilities Import
+# -----------------------------------------------
 try:
-    from utils import sisfall_oku, vektor_ivme, butterworth_filtre, ozellik_cikar
+    from utils import read_sisfall, calculate_vector_magnitude, apply_butterworth_filter
 except ImportError:
-    print("❌ HATA: 'utils.py' dosyası bulunamadı. Lütfen kodla aynı klasörde olduğundan emin ol.")
-    exit()
+    print("❌ [ERROR] 'utils.py' not found. Ensure it is in the project root directory.")
+    sys.exit(1)
 
 # -----------------------------------------------
-# 0. Dinamik Klasör Yapılandırması
+# 2. Dynamic Directory Configuration
 # -----------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
-VERI_DIR = BASE_DIR / "veri"
+DATA_DIR = BASE_DIR / "veri"
 
 
 # -----------------------------------------------
-# 1. Gerçek Zamanlı Karar Motoru Sınıfı (ESP32 Simülasyonu)
+# 3. Lightweight Feature Extraction (19 Features)
 # -----------------------------------------------
-class GercekZamanliDusmeTespitci:
-    def __init__(self, model_yolu=MODELS_DIR / 'best_model.pkl', scaler_yolu=MODELS_DIR / 'scaler.pkl'):
-        print("[SİSTEM] Yapay Zeka Beyni Yükleniyor...")
+def extract_lite_features(accel_f: np.ndarray) -> list:
+    """
+    Extracts exactly 19 features to match the ESP32/Arduino optimized model.
+    """
+    mean_val = float(np.mean(accel_f))
+    std_val = float(np.std(accel_f)) + 1e-10
+    max_val = float(np.max(accel_f))
+    min_val = float(np.min(accel_f))
 
-        # Modellerin varlığını kontrol et
-        if not model_yolu.exists() or not scaler_yolu.exists():
-            print(f"❌ HATA: Yapay Zeka modeli veya Ölçekleyici bulunamadı!")
-            print(f"Şu yolları kontrol et:\n- {model_yolu}\n- {scaler_yolu}")
-            exit()
+    iqr_val = float(np.percentile(accel_f, 75) - np.percentile(accel_f, 25))
+    abs_mean = float(np.mean(np.abs(accel_f)))
+    energy = float(np.sum(accel_f ** 2) / len(accel_f))
 
-        self.model = joblib.load(model_yolu)
-        self.scaler = joblib.load(scaler_yolu)
+    skewness = float(np.mean((accel_f - mean_val) ** 3) / (std_val ** 3))
+    kurtosis = float(np.mean((accel_f - mean_val) ** 4) / (std_val ** 4))
+    zero_crs = float(np.sum(np.diff(np.sign(accel_f)) != 0))
+    rms_val = float(np.sqrt(np.mean(accel_f ** 2)))
 
-        # 200 kapasiteli hareketli tampon (Sliding Window için)
-        self.tampon = deque(maxlen=200)
-        self.adim_sayaci = 0
+    p25, p75, p95 = [float(np.percentile(accel_f, p)) for p in [25, 75, 95]]
 
-    def yeni_veri_ekle(self, ivme_degeri):
-        '''Sensörden gelen tek bir ivme verisini tampona ekler.'''
-        self.tampon.append(ivme_degeri)
-        self.adim_sayaci += 1
+    segment = len(accel_f) // 3
+    max1 = float(np.max(np.abs(accel_f[:segment])))
+    max2 = float(np.max(np.abs(accel_f[segment:2 * segment])))
+    max3 = float(np.max(np.abs(accel_f[2 * segment:])))
 
-        # Tampon dolmadıysa veya kaydırma adımına (50 örnekte bir) gelmedikçe bekle
-        if len(self.tampon) < 200 or self.adim_sayaci % 50 != 0:
-            return "BEKLENIYOR"
+    diff_std = float(np.std(np.diff(accel_f)))
 
-        # Tampon doldu! Yapay Zekayı uyandır ve tahmin yap
-        pencere_dizisi = np.array(self.tampon)
-
-        # Sinyali filtrele ve 28 özelliği çıkar
-        filtrelenmis = butterworth_filtre(pencere_dizisi)
-        ozellikler = ozellik_cikar(filtrelenmis)
-
-        # Veriyi yapay zekanın anlayacağı ölçeğe getir
-        ozellik_scaled = self.scaler.transform([ozellikler])
-
-        # Tahmin yap (1 = Düşme, 0 = Normal)
-        tahmin = self.model.predict(ozellik_scaled)[0]
-
-        return "DUSME_TESPIT_EDILDI" if tahmin == 1 else "NORMAL_HAREKET"
+    return [
+        mean_val, std_val, max_val, min_val, max_val - min_val, iqr_val, abs_mean, energy,
+        skewness, kurtosis, zero_crs, rms_val, p25, p75, p95, max1, max2, max3, diff_std
+    ]
 
 
 # -----------------------------------------------
-# 2. Canlı Test (Gerçek Bir Düşme Dosyasını Saniye Saniye Oynat)
+# 4. Edge AI Decision Engine
+# -----------------------------------------------
+class EdgeDecisionEngine:
+    def __init__(self):
+        print("[SYSTEM] Initializing Edge AI Inference Engine...")
+
+        # We trained 'best_model.pkl' with 19 features in the previous step
+        model_path = MODELS_DIR / 'best_model.pkl'
+        scaler_path = MODELS_DIR / 'scaler.pkl'
+
+        if not model_path.exists() or not scaler_path.exists():
+            print(f"❌ [FATAL ERROR] AI Model or Scaler missing in: {MODELS_DIR}")
+            sys.exit(1)
+
+        self.model = joblib.load(model_path)
+        self.scaler = joblib.load(scaler_path)
+
+        self.buffer = deque(maxlen=200)
+        self.step_counter = 0
+
+    def feed_sensor_data(self, accel_value):
+        self.buffer.append(accel_value)
+        self.step_counter += 1
+
+        if len(self.buffer) < 200 or self.step_counter % 50 != 0:
+            return "IDLE_BUFFERING"
+
+        window_array = np.array(self.buffer)
+
+        filtered_signal = apply_butterworth_filter(window_array)
+
+        # CRITICAL FIX: Use the 19-feature extraction function!
+        features = extract_lite_features(filtered_signal)
+
+        scaled_features = self.scaler.transform([features])
+        prediction = self.model.predict(scaled_features)[0]
+
+        return "IMPACT_DETECTED" if prediction == 1 else "NOMINAL_ADL"
+
+
+# -----------------------------------------------
+# 5. Live Simulation Stream
 # -----------------------------------------------
 if __name__ == '__main__':
-    tespitci = GercekZamanliDusmeTespitci()
+    engine = EdgeDecisionEngine()
 
-    # Test için 'veri' klasöründeki ilk düşme ('F') dosyasını dinamik olarak bul
-    dusme_dosyalari = list(VERI_DIR.rglob("F*.txt"))
+    fall_files = list(DATA_DIR.rglob("F*.txt"))
 
-    if len(dusme_dosyalari) == 0:
-        print(f"❌ HATA: '{VERI_DIR}' içinde test edilecek hiç düşme dosyası (F*.txt) bulunamadı!")
-        exit()
+    if not fall_files:
+        print(f"❌ [ERROR] No test files (Fall data) found in: {DATA_DIR}")
+        sys.exit(1)
 
-    test_dosyasi = dusme_dosyalari[0]  # İlk dosyayı seç
+    test_file = fall_files[0]
 
-    print(f"\n[TEST] '{test_dosyasi.name}' dosyası sensör akışı gibi oynatılıyor...\n")
+    print(f"\n[SIMULATION] Streaming '{test_file.name}' as live IMU input...\n")
 
-    # Dosyayı oku ve vektörel ivmeye (dinamik ivme) çevir
-    veri = sisfall_oku(test_dosyasi)
-    dinamik_ivme_akisi = vektor_ivme(veri)
+    raw_data = read_sisfall(str(test_file))
+    dynamic_accel_stream = calculate_vector_magnitude(raw_data)
 
-    baslangic_zamani = time.time()
+    start_time = time.time()
 
-    # Verileri sanki saniyede 200 defa sensörden geliyormuş gibi for döngüsüne sok
-    for anlik_zaman_adimi, ivme_degeri in enumerate(dinamik_ivme_akisi):
+    for current_tick, acc_val in enumerate(dynamic_accel_stream):
+        system_status = engine.feed_sensor_data(acc_val)
 
-        # Karar motoruna tek bir veri gönder
-        durum = tespitci.yeni_veri_ekle(ivme_degeri)
-
-        # Eğer yapay zeka DÜŞME derse alarm ver ve döngüyü durdur!
-        if durum == "DUSME_TESPIT_EDILDI":
-            gecen_saniye = anlik_zaman_adimi / 200.0
-            print(f"🚨 DİKKAT! YERE ÇARPMA ANI YAKALANDI!")
-            print(f"⏱️ Tespit Süresi: {gecen_saniye:.2f}. saniye")
-            print("💥 HAVA YASTIĞI TETİKLENDİ 💥")
+        if system_status == "IMPACT_DETECTED":
+            elapsed_time_sec = current_tick / 200.0
+            print(f"🚨 [CRITICAL] FALL IMPACT CAPTURED!")
+            print(f"⏱️ Event Timestamp: {elapsed_time_sec:.2f} seconds")
+            print("💥 INFLATING AIRBAG SYSTEM 💥")
             break
-
     else:
-        print("✅ Simülasyon bitti. Herhangi bir düşme tespit edilmedi.")
+        print("✅ Simulation completed. No fall events detected (Safe).")
+
+    print(f"[METRICS] Total execution time: {time.time() - start_time:.4f} seconds")
