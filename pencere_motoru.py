@@ -3,104 +3,118 @@ import joblib
 from collections import deque
 from pathlib import Path
 import time
+import sys
 
+# Import synced utility functions
 try:
-    from utils import butterworth_filtre, ozellik_cikar
+    from utils import apply_butterworth_filter, extract_signal_features
 except ImportError:
-    print("❌ HATA: 'utils.py' dosyası bulunamadı. Lütfen aynı klasörde olduğundan emin ol.")
-    exit()
+    print("❌ [ERROR] 'utils.py' not found. Ensure it is in the same directory.")
+    sys.exit(1)
 
 # -----------------------------------------------
-# 0. Dinamik Klasör Yapılandırması
+# 0. DYNAMIC DIRECTORY CONFIGURATION
 # -----------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
 
 
-class AkilliYelekMotoru:
+class SmartVestEngine:
     """
-    ESP32'nin içinde çalışacak olan gerçek zamanlı karar mekanizmasının Python simülasyonu.
-    Gelen sensör verilerini bir tamponda (buffer) biriktirir ve yeterli veriye ulaşınca
-    Yapay Zeka (Random Forest) modeline sorup anlık karar üretir.
+    Python simulation of the real-time decision engine running on the ESP32.
+    It buffers incoming sensor data, applies hybrid-sleep logic to save battery,
+    and queries the Machine Learning (Random Forest) model to produce instant decisions.
     """
 
-    # Varsayılan yolları dinamik MODELS_DIR olarak ayarladık
-    def __init__(self, model_yolu=MODELS_DIR / 'best_model.pkl', scaler_yolu=MODELS_DIR / 'scaler.pkl',
-                 pencere_boyutu=200, karar_sikligi=10):
-        print("[MOTOR] Akıllı Yelek Karar Motoru Başlatılıyor...")
+    def __init__(self, model_path=MODELS_DIR / 'best_model.pkl',
+                 scaler_path=MODELS_DIR / 'scaler.pkl',
+                 window_size=200, decision_interval=10):
+
+        print("[ENGINE] Initializing Smart Vest Decision Engine...")
 
         try:
-            self.model = joblib.load(model_yolu)
-            self.scaler = joblib.load(scaler_yolu)
-            print("[MOTOR] Yapay Zeka modeli ve ölçekleyici başarıyla yüklendi.")
+            self.model = joblib.load(model_path)
+            self.scaler = joblib.load(scaler_path)
+            print("[ENGINE] AI Model and Scaler loaded successfully.")
         except Exception as e:
-            print(f"[HATA] Model yüklenemedi! Lütfen '{MODELS_DIR}' klasörünü kontrol et.\nDetay: {e}")
-            exit()
+            print(f"❌ [FATAL] Failed to load models from '{MODELS_DIR}'.")
+            print(f"Details: {e}")
+            sys.exit(1)
 
-        self.pencere_boyutu = pencere_boyutu
-        self.karar_sikligi = karar_sikligi
+        self.window_size = window_size
+        self.decision_interval = decision_interval
 
-        # ESP32'nin RAM'ini taklit eden dairesel tampon
-        self.tampon = deque(maxlen=self.pencere_boyutu)
-        self.toplam_adim = 0
-        self.son_islem_suresi = 0.0
+        # Circular buffer simulating ESP32 RAM (e.g., 1 second of data at 200Hz)
+        self.buffer = deque(maxlen=self.window_size)
+        self.step_count = 0
+        self.last_execution_time_ms = 0.0
 
-    def veri_ekle_ve_kontrol_et(self, ivme_degeri):
+    def add_data_and_check(self, accel_value):
         """
-        Her bir saniyenin 200'de 1'inde sensörden gelen tek bir ivme değerini alır.
-        0: Veri birikiyor, 1: Normal Hareket, 2: DÜŞME TESPİT EDİLDİ
+        Receives a single acceleration value (1/200th of a second).
+        Returns:
+            0: Accumulating data (No decision yet)
+            1: Normal Activity
+            2: FALL DETECTED (Critical Alert)
         """
-        self.tampon.append(ivme_degeri)
-        self.toplam_adim += 1
+        self.buffer.append(accel_value)
+        self.step_count += 1
 
-        if len(self.tampon) < self.pencere_boyutu:
+        # Wait until the buffer is full (e.g., first 1 second of data)
+        if len(self.buffer) < self.window_size:
             return 0
 
-        if self.toplam_adim % self.karar_sikligi != 0:
+        # Only run the AI check every N steps (decision_interval)
+        if self.step_count % self.decision_interval != 0:
             return 0
 
-        basla_zaman = time.time()
+        start_time = time.time()
 
-        ham_pencere = np.array(self.tampon)
-        filtrelenmis_pencere = butterworth_filtre(ham_pencere)
+        raw_window = np.array(self.buffer)
+        filtered_window = apply_butterworth_filter(raw_window)
 
-        # --- HİBRİT KORUMA (Batarya ve Yanlış Alarm Kurtarıcı) ---
-        maks_ivme = np.max(np.abs(filtrelenmis_pencere))
-        if maks_ivme < 4.0:
-            self.son_islem_suresi = (time.time() - basla_zaman) * 1000
-            return 1  # Direkt Normal de ve çık
+        # --- HYBRID PROTECTION (Battery Saver & False Alarm Reducer) ---
+        # If the maximum acceleration in the window is below 4.0 m/s², the person is barely moving.
+        # Bypass the heavy AI computation and return 'Normal' immediately.
+        max_accel = np.max(np.abs(filtered_window))
+        if max_accel < 4.0:
+            self.last_execution_time_ms = (time.time() - start_time) * 1000
+            return 1
 
-        # 28 Özelliği çıkar
-        ozellikler = ozellik_cikar(filtrelenmis_pencere)
+        # Extract the 28 statistical/spectral features
+        features = extract_signal_features(filtered_window)
 
-        # Veriyi ölçeklendir
-        ozellik_scaled = self.scaler.transform([ozellikler])
+        # Scale features using the pre-trained standard scaler
+        features_scaled = self.scaler.transform([features])
 
-        # Yapay Zekaya Olasılık Sor
-        olasiliklar = self.model.predict_proba(ozellik_scaled)[0]
-        dusme_olasiligi = olasiliklar[1]
+        # Query the AI for Fall Probability
+        probabilities = self.model.predict_proba(features_scaled)[0]
+        fall_probability = probabilities[1]
 
-        self.son_islem_suresi = (time.time() - basla_zaman) * 1000
+        self.last_execution_time_ms = (time.time() - start_time) * 1000
 
-        # EŞİK KONTROLÜ (Eminlik %75'ten büyükse)
-        if dusme_olasiligi > 0.75:
-            return 2  # DÜŞME!
+        # THRESHOLD CHECK (Operational Deployment Threshold: 75%)
+        if fall_probability > 0.75:
+            return 2  # DANGER: FALL DETECTED
         else:
-            return 1  # Normal
+            return 1  # SAFE: Normal Activity
 
 
-# Test Bloğu
+# ===============================================
+# DIAGNOSTICS & TESTING BLOCK
+# ===============================================
 if __name__ == "__main__":
-    print("Motor test ediliyor...")
-    motor = AkilliYelekMotoru()
+    print("[TEST] Running Engine Diagnostics...")
+    engine = SmartVestEngine()
 
-    print("\nSensörden sahte veriler akıyor...")
+    print("\n[TEST] Simulating sensor data stream...")
     for i in range(250):
-        sahte_ivme = np.random.normal(0, 0.5)
-        durum = motor.veri_ekle_ve_kontrol_et(sahte_ivme)
+        # Generate fake resting sensor noise
+        mock_accel = np.random.normal(0, 0.5)
+        status = engine.add_data_and_check(mock_accel)
 
-        if durum != 0:
-            print(
-                f"Adım {i}: Yapay Zeka Kararı -> {'DÜŞME!' if durum == 2 else 'Normal'} (Hesap: {motor.son_islem_suresi:.2f} ms)")
+        if status != 0:
+            decision_str = 'FALL DETECTED!' if status == 2 else 'Normal'
+            print(f"Step {i:03d}: AI Decision -> {decision_str} (Calc Time: {engine.last_execution_time_ms:.2f} ms)")
 
-    print("Motor testi başarıyla tamamlandı!")
+    print("\n✅ [TEST] Engine diagnostics completed successfully.")
