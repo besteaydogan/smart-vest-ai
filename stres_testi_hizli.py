@@ -1,141 +1,189 @@
-import os
 import time
 import numpy as np
 import pandas as pd
 import joblib
+import sys
 from pathlib import Path
 
+# Merkezi yardımcı fonksiyonları içeri aktar
 try:
-    from utils import sisfall_oku, vektor_ivme, butterworth_filtre, ozellik_cikar
+    from utils import read_sisfall, calculate_vector_magnitude, apply_butterworth_filter
 except ImportError:
-    print("[HATA] Lütfen 'utils.py' dosyasının bu klasörde olduğundan emin ol.")
-    exit()
+    print("❌ [HATA] 'utils.py' bulunamadı. Lütfen proje ana dizininde olduğundan emin ol.")
+    sys.exit(1)
 
-# --- 0. DİNAMİK YOL YAPILANDIRMASI ---
+# -----------------------------------------------
+# 0. DİNAMİK YOL YAPILANDIRMASI
+# -----------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
-# Senin yapına göre araya "sisfall" klasörünü ekledik:
-VERI_SETI_DIR = BASE_DIR / "veri" / "sisfall" / "SisFall_dataset"
+DATA_DIR = BASE_DIR / "veri" / "sisfall" / "SisFall_dataset"
 MODELS_DIR = BASE_DIR / "models"
 REPORTS_DIR = BASE_DIR / "reports"
 
-# Rapor klasörü yoksa oluştur
 REPORTS_DIR.mkdir(exist_ok=True)
 
-# --- AYARLAR ---
+if not DATA_DIR.exists():
+    print(f"❌ [HATA] Veri seti klasörü bulunamadı: {DATA_DIR}")
+    sys.exit(1)
+
+
+# -----------------------------------------------
+# 1. DONANIMA ÖZEL HAFİF ÖZELLİK ÇIKARIMI (19 Özellik)
+# -----------------------------------------------
+def extract_lite_features(accel_f: np.ndarray) -> list:
+    """
+    ESP32'deki boyutla eşleşmesi ve hata vermemesi için (Dimension Mismatch)
+    sadece 19 temel özelliği çıkaran donanım uyumlu fonksiyon.
+    """
+    mean_val = float(np.mean(accel_f))
+    std_val = float(np.std(accel_f)) + 1e-10
+    max_val = float(np.max(accel_f))
+    min_val = float(np.min(accel_f))
+
+    iqr_val = float(np.percentile(accel_f, 75) - np.percentile(accel_f, 25))
+    abs_mean = float(np.mean(np.abs(accel_f)))
+    energy = float(np.sum(accel_f ** 2) / len(accel_f))
+
+    skewness = float(np.mean((accel_f - mean_val) ** 3) / (std_val ** 3))
+    kurtosis = float(np.mean((accel_f - mean_val) ** 4) / (std_val ** 4))
+    zero_crs = float(np.sum(np.diff(np.sign(accel_f)) != 0))
+    rms_val = float(np.sqrt(np.mean(accel_f ** 2)))
+
+    p25, p75, p95 = [float(np.percentile(accel_f, p)) for p in [25, 75, 95]]
+
+    segment = len(accel_f) // 3
+    max1 = float(np.max(np.abs(accel_f[:segment])))
+    max2 = float(np.max(np.abs(accel_f[segment:2 * segment])))
+    max3 = float(np.max(np.abs(accel_f[2 * segment:])))
+
+    diff_std = float(np.std(np.diff(accel_f)))
+
+    return [
+        mean_val, std_val, max_val, min_val, max_val - min_val, iqr_val, abs_mean, energy,
+        skewness, kurtosis, zero_crs, rms_val, p25, p75, p95, max1, max2, max3, diff_std
+    ]
+
+
+# -----------------------------------------------
+# 2. TEST AYARLARI VE MODEL YÜKLEME
+# -----------------------------------------------
 FS = 200
-PENCERE_BOYUTU = 200  # 1 saniye
-ADIM_KAYMASI = 20  # Karar sıklığı (Simülasyonla uyumlu)
+WINDOW_SIZE = 200  # 1 saniyelik pencere
+STEP_SIZE = 20  # Kayan pencere adımı (Her 100ms'de bir kontrol)
 
 print("==================================================")
-print("⚡ AKILLI YELEK - HIZLANDIRILMIŞ STRES TESTİ ⚡")
+print("🚀 AKILLI YELEK - HIZLANDIRILMIŞ STRES TESTİ BAŞLIYOR 🚀")
 print("==================================================\n")
 
-# --- 1. MODEL YÜKLEME ---
 try:
     model = joblib.load(MODELS_DIR / 'best_model.pkl')
     scaler = joblib.load(MODELS_DIR / 'scaler.pkl')
-    print(f"[BİLGİ] Yapay Zeka modeli '{MODELS_DIR}' klasöründen yüklendi.")
+    print("[BİLGİ] Yapay Zeka modeli ve Ölçekleyici (Scaler) başarıyla yüklendi.")
 except Exception as e:
-    print(f"[HATA] Model bulunamadı! Yol: {MODELS_DIR}\nDetay: {e}")
-    exit()
+    print(f"❌ [HATA] Model dosyaları bulunamadı! Detay: {e}")
+    sys.exit(1)
 
-test_uydulari = []
-dogru_dusme, kacirilan, yanlis_alarm, dogru_normal = 0, 0, 0, 0
+test_results = []
+true_positives, false_negatives, false_positives, true_negatives = 0, 0, 0, 0
 
-# SA ile başlayan tüm kişi klasörlerini bul
-if not VERI_SETI_DIR.exists():
-    print(f"[HATA] Veri seti klasörü bulunamadı: {VERI_SETI_DIR}")
-    exit()
+# Denek klasörlerini tara (SA01, SA02...)
+subject_folders = sorted([k for k in DATA_DIR.iterdir() if k.is_dir() and k.name.startswith('SA')])
+total_subjects = len(subject_folders)
 
-kisi_klasorleri = sorted([k for k in VERI_SETI_DIR.iterdir() if k.is_dir() and k.name.startswith('SA')])
-toplam_kisi = len(kisi_klasorleri)
+start_time = time.time()
 
-baslangic_zamani = time.time()
+# -----------------------------------------------
+# 3. YIĞIN (BATCH) İŞLEME DÖNGÜSÜ
+# -----------------------------------------------
+for idx, folder_path in enumerate(subject_folders):
+    subject_name = folder_path.name
+    print(f"[{idx + 1}/{total_subjects}] {subject_name} kişisinin verileri işleniyor (Batch Modu)...")
 
-# --- 2. TOPLU TEST DÖNGÜSÜ ---
-for idx, klasor_yolu in enumerate(kisi_klasorleri):
-    print(f"[{idx + 1}/{toplam_kisi}] {klasor_yolu.name} kişisi işleniyor...")
+    files = sorted([d for d in folder_path.glob('*.txt')])
 
-    dosyalar = sorted([d for d in klasor_yolu.glob('*.txt')])
-
-    for dosya_yolu in dosyalar:
-        dosya_adi = dosya_yolu.name
-        gercek_durum = "DUSME" if dosya_adi.startswith('F') else "NORMAL"
+    for file_path in files:
+        file_name = file_path.name
+        true_label = "FALL" if file_name.startswith('F') else "NORMAL"
 
         try:
-            ham_veri = sisfall_oku(str(dosya_yolu))
-            if len(ham_veri) < PENCERE_BOYUTU: continue
-            ivme_akisi = vektor_ivme(ham_veri)
-        except:
+            raw_data = read_sisfall(str(file_path))
+            if len(raw_data) < WINDOW_SIZE: continue
+            accel_stream = calculate_vector_magnitude(raw_data)
+        except Exception:
             continue
 
-        # 1. Veriyi pencerelere böl
-        pencereler = []
-        for i in range(0, len(ivme_akisi) - PENCERE_BOYUTU, ADIM_KAYMASI):
-            pencereler.append(ivme_akisi[i:i + PENCERE_BOYUTU])
+        # --- Kayan Pencereleri Toplu Halde Oluşturma ---
+        windows = []
+        for i in range(0, len(accel_stream) - WINDOW_SIZE, STEP_SIZE):
+            windows.append(accel_stream[i:i + WINDOW_SIZE])
 
-        if not pencereler: continue
+        if not windows: continue
 
-        # 2. Hibrit Uyku Filtresi: Sadece şiddetli hareket olan pencereleri analiz et
-        # İşlemi hızlandırmak için filtrelenmiş verinin max değerine bakıyoruz
-        gecerli_pencereler = [p for p in pencereler if np.max(np.abs(butterworth_filtre(p))) >= 4.0]
+        # 1. Hibrit Kapı (Güç Tasarrufu): Maksimum ivmesi 4.0 m/s^2'den küçük pencereleri tamamen atla [Alıntı: 1888]
+        valid_windows = [w for w in windows if np.max(np.abs(apply_butterworth_filter(w))) >= 4.0]
 
-        tespit_edildi = False
+        detection_triggered = False
 
-        if len(gecerli_pencereler) > 0:
-            # 3. Özellikleri topluca çıkar ve ölçeklendir
-            ozellik_matrisi = [ozellik_cikar(butterworth_filtre(p)) for p in gecerli_pencereler]
-            ozellik_scaled = scaler.transform(ozellik_matrisi)
+        if len(valid_windows) > 0:
+            # 2. Sadece şüpheli pencereler için 19 özellik çıkar
+            feature_matrix = [extract_lite_features(apply_butterworth_filter(w)) for w in valid_windows]
+            features_scaled = scaler.transform(feature_matrix)
 
-            # 4. Yapay Zekaya toplu sorgu gönder
-            olasiliklar = model.predict_proba(ozellik_scaled)[:, 1]
+            # 3. Yapay zekadan sınıflandırma olasılıklarını iste [Alıntı: 1890]
+            probabilities = model.predict_proba(features_scaled)[:, 1]  # "DÜŞME" sınıfının olasılığı
 
-            # 5. Herhangi bir pencere %85 güven eşiğini aştı mı?
-            if np.any(olasiliklar > 0.85):
-                tespit_edildi = True
+            # 4. Yüksek Güven (High Confidence) Eşiği Uygula (0.85) [Alıntı: 2243]
+            if np.any(probabilities > 0.85):
+                detection_triggered = True
 
-        # --- 3. İSTATİSTİKSEL DEĞERLENDİRME ---
-        durum_kodu = ""
-        if gercek_durum == "DUSME" and tespit_edildi:
-            dogru_dusme += 1;
-            durum_kodu = "TP"
-        elif gercek_durum == "DUSME" and not tespit_edildi:
-            kacirilan += 1;
-            durum_kodu = "FN"
-        elif gercek_durum == "NORMAL" and tespit_edildi:
-            yanlis_alarm += 1;
-            durum_kodu = "FP"
-        elif gercek_durum == "NORMAL" and not tespit_edildi:
-            dogru_normal += 1;
-            durum_kodu = "TN"
+        # --- SONUÇ DEĞERLENDİRME ---
+        result_code = ""
+        if true_label == "FALL" and detection_triggered:
+            true_positives += 1;
+            result_code = "TP"
+        elif true_label == "FALL" and not detection_triggered:
+            false_negatives += 1;
+            result_code = "FN"
+        elif true_label == "NORMAL" and detection_triggered:
+            false_positives += 1;
+            result_code = "FP"
+        elif true_label == "NORMAL" and not detection_triggered:
+            true_negatives += 1;
+            result_code = "TN"
 
-        test_uydulari.append({
-            "Kisi": klasor_yolu.name, "Dosya": dosya_adi, "Gercek_Durum": gercek_durum,
-            "Sonuc": durum_kodu
+        test_results.append({
+            "Subject": subject_name,
+            "File": file_name,
+            "True_Label": true_label,
+            "Classification": result_code
         })
 
-bitis_zamani = time.time()
+end_time = time.time()
 
-# --- 4. RAPORLAMA VE KAYIT ---
-csv_yolu = REPORTS_DIR / "stres_testi_sonuclari_hizli.csv"
-df = pd.DataFrame(test_uydulari)
-df.to_csv(csv_yolu, index=False)
+# -----------------------------------------------
+# 4. RAPORLAMA VE CSV ÇIKTISI
+# -----------------------------------------------
+csv_export_path = REPORTS_DIR / "stress_test_results_v2.csv"
+df = pd.DataFrame(test_results)
+df.to_csv(csv_export_path, index=False)
 
-toplam_dosya = dogru_dusme + kacirilan + yanlis_alarm + dogru_normal
-duyarlilik = (dogru_dusme / (dogru_dusme + kacirilan)) * 100 if (dogru_dusme + kacirilan) > 0 else 0
-ozgulluk = (dogru_normal / (dogru_normal + yanlis_alarm)) * 100 if (dogru_normal + yanlis_alarm) > 0 else 0
+total_files = true_positives + false_negatives + false_positives + true_negatives
+sensitivity = (true_positives / (true_positives + false_negatives)) * 100 if (
+                                                                                         true_positives + false_negatives) > 0 else 0
+specificity = (true_negatives / (true_negatives + false_positives)) * 100 if (
+                                                                                         true_negatives + false_positives) > 0 else 0
 
 print("\n==================================================")
-print("📊 HIZLI STRES TESTİ TAMAMLANDI!")
-print(f"⏱️ Toplam Süre: {(bitis_zamani - baslangic_zamani):.1f} saniye")
-print(f"📁 İncelenen Toplam Dosya: {toplam_dosya}")
-print(f"📄 Rapor Kaydedildi: {csv_yolu}")
+print("📊 HIZLANDIRILMIŞ STRES TESTİ TAMAMLANDI!")
+print(f"⏱️ Toplam Süre: {(end_time - start_time):.1f} saniye")
+print(f"📁 İncelenen Toplam Dosya: {total_files}")
 print("==================================================")
-print(f"✅ Doğru Yakalanan Düşme (TP): {dogru_dusme}")
-print(f"❌ Kaçırılan Düşme (FN)       : {kacirilan}")
-print(f"✅ Doğru Normal Hareket (TN) : {dogru_normal}")
-print(f"⚠️ Yanlış Alarm (FP)         : {yanlis_alarm}")
+print(f"✅ Doğru Yakalanan Düşme (TP): {true_positives}")
+print(f"❌ Kaçırılan Düşme (FN)      : {false_negatives}")
+print(f"✅ Doğru Normal Hareket (TN) : {true_negatives}")
+print(f"⚠️ Yanlış Alarm (FP)         : {false_positives}")
 print("--------------------------------------------------")
-print(f"🎯 Duyarlılık (Düşenleri Yakalama) : %{duyarlilik:.1f}")
-print(f"🛡️ Özgüllük (Normali Ayırt Etme)   : %{ozgulluk:.1f}")
+print(f"🎯 Duyarlılık (Güvenlik Oranı)   : %{sensitivity:.1f}")
+print(f"🛡️ Özgüllük (Güvenilirlik Oranı) : %{specificity:.1f}")
 print("==================================================")
+print(f"📄 Detaylı sonuçlar '{csv_export_path.name}' adlı dosyaya kaydedildi.")
