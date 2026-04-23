@@ -1,109 +1,148 @@
-# utils.py — Merkezi Yardımcı Kütüphanesi
-
 import numpy as np
 from scipy.signal import butter, filtfilt
-
 from scipy.fft import rfft, rfftfreq
 from scipy.stats import kurtosis, skew
 
-FS_DEFAULT = 200  # SisFall örnekleme frekansı
-CUTOFF_HZ = 10  # Butterworth kesim frekansı
-BUTTER_ORD = 4  # Filtre mertebesi
+# -----------------------------------------------
+# GLOBAL CONFIGURATIONS
+# -----------------------------------------------
+FS_DEFAULT = 200  # SisFall sampling frequency (Hz)
+CUTOFF_HZ = 10  # Low-pass filter cutoff frequency
+BUTTER_ORD = 4  # Butterworth filter order
 
 
-def sisfall_oku(dosya_yolu: str) -> np.ndarray:
-    '''SisFall .txt dosyasını okur, 9 sütunlu numpy dizisi döner.'''
-    veriler = []
-    with open(dosya_yolu, 'r', encoding='latin-1') as f:  # Az önce çözdüğümüz zırhlı versiyonu ekledim!
-        for satir in f:
-            satir = satir.strip().replace(';', '')
-            if not satir: continue
+# -----------------------------------------------
+# DATA ACQUISITION & CONVERSION
+# -----------------------------------------------
+def read_sisfall(file_path: str) -> np.ndarray:
+    """
+    Reads a SisFall dataset .txt file and returns a structured numpy array.
+    Handles semicolon removal and potential encoding issues.
+    """
+    data = []
+    try:
+        with open(file_path, 'r', encoding='latin-1') as f:
+            for line in f:
+                # Clean semi-colons and leading/trailing whitespace
+                clean_line = line.strip().replace(';', '')
+                if not clean_line:
+                    continue
 
-            try:
-                vals = [float(x) for x in satir.split(',')]
-                if len(vals) == 9:
-                    veriler.append(vals)
-            except ValueError:
-                continue
-    return np.array(veriler)
+                try:
+                    vals = [float(x) for x in clean_line.split(',')]
+                    if len(vals) == 9:
+                        data.append(vals)
+                except ValueError:
+                    continue
+    except Exception as e:
+        print(f"[ERROR] Failed to read {file_path}: {e}")
+        return np.array([])
 
-
-def ham_cevir(ham: np.ndarray) -> np.ndarray:
-    '''LSB değerini m/s2 cinsine çevir. (+/-8g, 4096 LSB/g)'''
-    return (ham / 4096.0) * 9.81
-
-
-def butterworth_filtre(veri, cutoff=CUTOFF_HZ, fs=FS_DEFAULT, order=BUTTER_ORD):
-    '''Alçak geçiren Butterworth IIR filtresi.'''
-    nyq = fs / 2.0
-    b, a = butter(order, cutoff / nyq, btype='low')
-    return filtfilt(b, a, veri)
-
-
-def vektor_ivme(veri: np.ndarray) -> np.ndarray:
-    '''3 eksen vektörü büyüklüğünden yerçekimini çıkar.'''
-    x = ham_cevir(veri[:, 3])
-    y = ham_cevir(veri[:, 4])
-    z = ham_cevir(veri[:, 5])
-    mag = np.sqrt(x ** 2 + y ** 2 + z ** 2)
-    return mag - np.mean(mag)  # Dinamik ivme
+    return np.array(data)
 
 
-def ozellik_cikar(ivme_f, fs=200):
-    '''28 farklı özellik çıkarır. ML modelinin beyni bu verilerle beslenir.'''
-    n = len(ivme_f)
-    ort = np.mean(ivme_f)
-    std = np.std(ivme_f) + 1e-10
+def convert_raw_to_ms2(raw_val: np.ndarray) -> np.ndarray:
+    """
+    Converts ADXL345 LSB values to acceleration in m/s².
+    Scaling factor: +/- 8g range with 4096 LSB/g sensitivity.
+    """
+    return (raw_val / 4096.0) * 9.81
 
-    # ── Grup 1: Temel istatistik (8) ──
-    maks = float(np.max(ivme_f))
-    mini = float(np.min(ivme_f))
-    aralik = maks - mini
-    iqr = float(np.percentile(ivme_f, 75) - np.percentile(ivme_f, 25))
-    ort_m = float(np.mean(np.abs(ivme_f)))
-    enerji = float(np.sum(ivme_f ** 2) / n)
 
-    # ── Grup 2: Şekil istatistikleri (4) ──
-    carp = float(skew(ivme_f))
-    bask = float(kurtosis(ivme_f))
-    sg = float(np.sum(np.diff(np.sign(ivme_f)) != 0))
-    rms = float(np.sqrt(np.mean(ivme_f ** 2)))
+# -----------------------------------------------
+# SIGNAL PROCESSING
+# -----------------------------------------------
+def apply_butterworth_filter(data, cutoff=CUTOFF_HZ, fs=FS_DEFAULT, order=BUTTER_ORD):
+    """
+    Applies a zero-phase low-pass Butterworth IIR filter.
+    """
+    nyquist = 0.5 * fs
+    normal_cutoff = cutoff / nyquist
+    b, a = butter(order, normal_cutoff, btype='low')
+    return filtfilt(b, a, data)
 
-    # ── Grup 3: Yüzdelikler (3) ──
-    p25, p75, p95 = [float(np.percentile(ivme_f, p)) for p in [25, 75, 95]]
 
-    # ── Grup 4: Bölgesel maks (3) (Pencerenin 3'te 1'lik dilimleri) ──
-    b = n // 3
-    m1 = float(np.max(np.abs(ivme_f[:b])))
-    m2 = float(np.max(np.abs(ivme_f[b:2 * b])))
-    m3 = float(np.max(np.abs(ivme_f[2 * b:])))
+def calculate_vector_magnitude(data: np.ndarray) -> np.ndarray:
+    """
+    Computes 3-axis vector magnitude and extracts dynamic acceleration
+    by removing the DC offset (gravity component).
+    """
+    # Columns 3, 4, 5 represent the X, Y, Z axes of the ADXL345 accelerometer
+    ax = convert_raw_to_ms2(data[:, 3])
+    ay = convert_raw_to_ms2(data[:, 4])
+    az = convert_raw_to_ms2(data[:, 5])
 
-    # ── Grup 5: Dinamik (2) (İvmenin ivmesi) ──
-    fark_std = float(np.std(np.diff(ivme_f)))
-    fark2_std = float(np.std(np.diff(np.diff(ivme_f))))
+    magnitude = np.sqrt(ax ** 2 + ay ** 2 + az ** 2)
+    return magnitude - np.mean(magnitude)  # Return dynamic acceleration
 
-    # ── Grup 6: Frekans - FFT (4) ──
+
+# -----------------------------------------------
+# FEATURE ENGINEERING
+# -----------------------------------------------
+def extract_signal_features(accel_f, fs=200):
+    """
+    Extracts 28 statistical and spectral features from a filtered acceleration window.
+    These features serve as the input vector for the Machine Learning model.
+    """
+    n = len(accel_f)
+    if n == 0: return [0.0] * 28
+
+    mean_val = np.mean(accel_f)
+    std_val = np.std(accel_f) + 1e-10
+
+    # --- Group 1: Basic Statistics (8) ---
+    max_val = float(np.max(accel_f))
+    min_val = float(np.min(accel_f))
+    range_val = max_val - min_val
+    iqr_val = float(np.percentile(accel_f, 75) - np.percentile(accel_f, 25))
+    abs_mean = float(np.mean(np.abs(accel_f)))
+    energy = float(np.sum(accel_f ** 2) / n)
+
+    # --- Group 2: Shape & Distribution (4) ---
+    skewness = float(skew(accel_f))
+    kurt = float(kurtosis(accel_f))
+    zc = float(np.sum(np.diff(np.sign(accel_f)) != 0))  # Zero-crossings
+    rms = float(np.sqrt(np.mean(accel_f ** 2)))
+
+    # --- Group 3: Percentile Distribution (3) ---
+    p25, p75, p95 = [float(np.percentile(accel_f, p)) for p in [25, 75, 95]]
+
+    # --- Group 4: Segmented Regional Maximums (3) ---
+    # Divides the window into 3 equal parts to capture transient changes
+    seg = n // 3
+    m1 = float(np.max(np.abs(accel_f[:seg])))
+    m2 = float(np.max(np.abs(accel_f[seg:2 * seg])))
+    m3 = float(np.max(np.abs(accel_f[2 * seg:])))
+
+    # --- Group 5: First & Second Order Dynamics (2) ---
+    velocity_proxy = float(np.std(np.diff(accel_f)))
+    jerk_proxy = float(np.std(np.diff(np.diff(accel_f))))
+
+    # --- Group 6: Frequency Domain - FFT (4) ---
     freqs = rfftfreq(n, d=1.0 / fs)
-    magn = np.abs(rfft(ivme_f))
+    magn = np.abs(rfft(accel_f))
     dom_f = float(freqs[np.argmax(magn[1:]) + 1]) if len(freqs) > 1 else 0.0
+
     psd = magn ** 2 / (n * fs)
     psd_n = psd / (psd.sum() + 1e-10)
-    sp_ent = float(-np.sum(psd_n * np.log(psd_n + 1e-10)))
-    b05 = float(psd[(freqs >= 0) & (freqs < 5)].sum())
-    b510 = float(psd[(freqs >= 5) & (freqs < 10)].sum())
+    entropy = float(-np.sum(psd_n * np.log(psd_n + 1e-10)))  # Spectral Entropy
 
-    # ── Grup 7: Geçiş morfolojisi (4) ──
-    abs_v = np.abs(ivme_f)
-    tepe_idx = int(np.argmax(abs_v))
-    tepe_genl = float(abs_v[tepe_idx])
-    tepe_zaman = float(tepe_idx / fs)
-    yuks_sure = float(tepe_idx / fs)
-    dus_sure = float((n - tepe_idx) / fs)
+    # Power in specific frequency bands
+    band_0_5hz = float(psd[(freqs >= 0) & (freqs < 5)].sum())
+    band_5_10hz = float(psd[(freqs >= 5) & (freqs < 10)].sum())
 
-    return [ort, std, maks, mini, aralik, iqr, ort_m, enerji,
-            carp, bask, sg, rms,
+    # --- Group 7: Morphological Properties (4) ---
+    abs_signal = np.abs(accel_f)
+    peak_idx = int(np.argmax(abs_signal))
+    peak_amp = float(abs_signal[peak_idx])
+    peak_time = float(peak_idx / fs)
+    rise_time = float(peak_idx / fs)
+    fall_time = float((n - peak_idx) / fs)
+
+    return [mean_val, std_val, max_val, min_val, range_val, iqr_val, abs_mean, energy,
+            skewness, kurt, zc, rms,
             p25, p75, p95,
             m1, m2, m3,
-            fark_std, fark2_std,
-            dom_f, sp_ent, b05, b510,
-            tepe_genl, tepe_zaman, yuks_sure, dus_sure]
+            velocity_proxy, jerk_proxy,
+            dom_f, entropy, band_0_5hz, band_5_10hz,
+            peak_amp, peak_time, rise_time, fall_time]
