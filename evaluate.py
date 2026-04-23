@@ -1,3 +1,4 @@
+import os
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
@@ -7,103 +8,86 @@ import joblib
 from pathlib import Path
 
 # -----------------------------------------------
-# 0. Dinamik Klasör Yapılandırması
+# 0. DYNAMIC DIRECTORY CONFIGURATION
 # -----------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 MODELS_DIR = BASE_DIR / "models"
 REPORTS_DIR = BASE_DIR / "reports"
 
-# Raporlar için klasör yoksa otomatik oluştur
 REPORTS_DIR.mkdir(exist_ok=True)
 
 # -----------------------------------------------
-# 1. Model ve Verilerin Yüklenmesi
+# 1. COMPONENT LOADING
 # -----------------------------------------------
-print("Test verileri ve Yapay Zeka modeli yükleniyor...")
+print("[STATUS] Loading system resources...")
 
 try:
     X = np.load(DATA_DIR / "X_pencereli.npy")
     y = np.load(DATA_DIR / "y_pencereli.npy")
-
     model = joblib.load(MODELS_DIR / "best_model.pkl")
     scaler = joblib.load(MODELS_DIR / "scaler.pkl")
-except FileNotFoundError as e:
-    print(f"❌ HATA: Gerekli veri veya model dosyaları bulunamadı!")
-    print(f"Lütfen 'data' ve 'models' klasörlerinin tam olduğundan emin ol.\nDetay: {e}")
+except Exception as e:
+    print(f"❌ Error: Could not locate data or models. Details: {e}")
     exit()
 
-# Modeli eğitirken kullandığımız aynı kurallarla test setini ayırıyoruz
+# Split test data
 _, X_test, _, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
-
-# Test verisini ölçeklendir
 X_test_scaled = scaler.transform(X_test)
 
 # -----------------------------------------------
-# 2. Tahminlerin Yapılması
+# 2. ANALYSIS
 # -----------------------------------------------
-print("Yapay Zeka test ediliyor...")
+print("[STATUS] Performing AI diagnostic tests...")
 y_pred = model.predict(X_test_scaled)
-y_prob = model.predict_proba(X_test_scaled)[:, 1]  # ROC eğrisi için olasılık değerleri
+y_prob = model.predict_proba(X_test_scaled)[:, 1]
 
 # -----------------------------------------------
-# 3. Kapsamlı Dashboard Çizimi
+# 3. DASHBOARD GENERATION
 # -----------------------------------------------
 fig = plt.figure(figsize=(18, 12))
 gs = gridspec.GridSpec(2, 3, figure=fig, hspace=0.3, wspace=0.3)
 
-# --- GRAFİK 1: ROC Eğrisi ---
+# Subplot: ROC Curve
 ax1 = fig.add_subplot(gs[0, 0])
 fpr, tpr, _ = roc_curve(y_test, y_prob)
-roc_auc = auc(fpr, tpr)
-ax1.plot(fpr, tpr, color='darkorange', lw=2, label=f'AUC = {roc_auc:.3f}')
-ax1.plot([0, 1], [0, 1], color='navy', lw=2, linestyle='--')
-ax1.set(title='ROC Eğrisi (Genel Başarı)', xlabel='False Positive Rate (Yanlış Alarm)',
-        ylabel='True Positive Rate (Yakalanan Düşme)')
+ax1.plot(fpr, tpr, color='darkorange', lw=2, label=f'AUC: {auc(fpr, tpr):.3f}')
+ax1.plot([0, 1], [0, 1], color='navy', linestyle='--')
+ax1.set(title='System Diagnostic (ROC)', xlabel='False Positive Rate', ylabel='True Positive Rate')
 ax1.legend(loc="lower right")
-ax1.grid(True, linestyle='--', alpha=0.7)
 
-# --- GRAFİK 2: Precision-Recall Eğrisi ---
+# Subplot: Precision-Recall
 ax2 = fig.add_subplot(gs[0, 1])
-prec, rec, _ = precision_recall_curve(y_test, y_prob)
-ax2.plot(rec, prec, color='green', lw=2)
-ax2.set(title='Precision-Recall Eğrisi (Denge)', xlabel='Recall (Duyarlılık)', ylabel='Precision (Kesinlik)')
-ax2.grid(True, linestyle='--', alpha=0.7)
+p, r, _ = precision_recall_curve(y_test, y_prob)
+ax2.plot(r, p, color='seagreen', lw=2)
+ax2.set(title='Precision-Recall Trade-off', xlabel='Recall', ylabel='Precision')
 
-# --- GRAFİK 3: Karmaşıklık Matrisi ---
+# Subplot: Confusion Matrix
 ax3 = fig.add_subplot(gs[0, 2])
 cm = confusion_matrix(y_test, y_pred)
-disp = ConfusionMatrixDisplay(confusion_matrix=cm, display_labels=['Normal', 'Düşme'])
-disp.plot(cmap='Blues', ax=ax3, colorbar=False)
-ax3.set_title('Test Seti Karmaşıklık Matrisi')
+ConfusionMatrixDisplay(cm, display_labels=['Normal', 'Fall']).plot(cmap='Blues', ax=ax3, colorbar=False)
+ax3.set_title('Prediction Error Matrix')
 
-# --- GRAFİK 4: Özellik Önemi (Yapay Zeka Hangi Sensör Verisine Bakıyor?) ---
-ax4 = fig.add_subplot(gs[1, :])  # Alt satırı tamamen kaplasın
-
-# utils.py içindeki 28 özelliğin isimleri
-ozellik_isimleri = [
-    'Ortalama', 'Std Sapma', 'Maksimum', 'Minimum', 'Aralık', 'IQR', 'Ort Mutlak', 'Enerji',
-    'Çarpıklık', 'Basıklık', 'Sıfır Geçiş', 'RMS', 'Yüzdelik 25', 'Yüzdelik 75', 'Yüzdelik 95',
-    'Maks Bölge 1', 'Maks Bölge 2', 'Maks Bölge 3', 'Ani Fark (İvme)', 'İvmenin İvmesi (Jerk)',
-    'Dominant Frekans', 'Spektral Entropi', '0-5Hz Enerji', '5-10Hz Enerji',
-    'Tepe Genliği', 'Tepe Zamanı', 'Yükselme Süresi', 'Düşüş Süresi'
+# Subplot: Explainable AI (Feature Importance)
+ax4 = fig.add_subplot(gs[1, :])
+features = [
+    'Mean', 'Std Dev', 'Max', 'Min', 'Range', 'IQR', 'Mean Abs', 'Energy',
+    'Skewness', 'Kurtosis', 'Zero Cross', 'RMS', 'P25', 'P75', 'P95',
+    'Seg1_Max', 'Seg2_Max', 'Seg3_Max', 'Acc_Diff', 'Jerk_Rate',
+    'Dom_Freq', 'Spec_Entropy', 'Freq_Low', 'Freq_High',
+    'Peak_Amp', 'Peak_Time', 'Rise_Time', 'Fall_Time'
 ]
+importance = model.feature_importances_
+top_idx = np.argsort(importance)[-15:]
 
-onem_skorlari = model.feature_importances_
-# En önemli ilk 15 özelliği sıralayalım
-sirali_idx = np.argsort(onem_skorlari)[-15:]
+ax4.barh([features[i] for i in top_idx], importance[top_idx], color='steelblue')
+ax4.set_title('Primary AI Decision Drivers (Top 15 Features)', fontsize=14)
+ax4.grid(axis='x', linestyle=':', alpha=0.6)
 
-renkler = ['steelblue' if i != sirali_idx[-1] else 'darkred' for i in sirali_idx]
-ax4.barh([ozellik_isimleri[i] for i in sirali_idx], onem_skorlari[sirali_idx], color=renkler)
-ax4.set_title('Yapay Zekanın Karar Verirken En Çok Kullandığı 15 Özellik', fontsize=14)
-ax4.set_xlabel('Önem Skoru')
-ax4.grid(True, axis='x', linestyle='--', alpha=0.7)
+fig.suptitle('SMART VEST: ADVANCED ANALYTICS DASHBOARD', fontsize=20, fontweight='bold')
 
-fig.suptitle('AKILLI YELEK - YAPAY ZEKA PERFORMANS RAPORU', fontsize=20, fontweight='bold', color='midnightblue')
-
-# Raporu reports klasörüne yüksek çözünürlükte kaydet
-rapor_yolu = REPORTS_DIR / "Tubitak_AI_Raporu.png"
-plt.savefig(rapor_yolu, dpi=300, bbox_inches='tight')
+# Dynamic Export
+final_path = REPORTS_DIR / "AI_Performance_Analytics.png"
+plt.savefig(final_path, dpi=300, bbox_inches='tight')
+print(f"✅ Success! Detailed analytics report saved at: {final_path}")
 plt.show()
-
-print(f"\n✅ Rapor başarıyla oluşturuldu ve şuraya kaydedildi: {rapor_yolu}")
