@@ -1,127 +1,145 @@
 import numpy as np
-import os
+import sys
 from pathlib import Path
 
-# Merkezden tüm fonksiyonları (28 özellik çıkaran yeni fonksiyon dahil) çekiyoruz
+# -----------------------------------------------
+# 1. Central Utilities Import
+# -----------------------------------------------
 try:
-    from utils import sisfall_oku, vektor_ivme, butterworth_filtre, ozellik_cikar
+    from utils import read_sisfall, calculate_vector_magnitude, apply_butterworth_filter, extract_signal_features
 except ImportError:
-    print("❌ HATA: 'utils.py' dosyası bulunamadı. Lütfen kodla aynı klasörde olduğundan emin ol.")
-    exit()
+    print("❌ [ERROR] 'utils.py' not found. Ensure it is in the project root directory.")
+    sys.exit(1)
 
 # -----------------------------------------------
-# 0. Dinamik Klasör Yapılandırması
+# 2. Dynamic Directory Setup
 # -----------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
-VERI_DIR = BASE_DIR / "veri"  # Ham txt dosyalarının aranacağı ana klasör
-DATA_DIR = BASE_DIR / "data"  # İşlenmiş npy dosyalarının kaydedileceği klasör
+VERI_DIR = BASE_DIR / "veri"  # Raw SisFall .txt files
+DATA_DIR = BASE_DIR / "data"  # Extracted .npy matrices output
 
-# İşlenmiş veriler için 'data' klasörünü oluştur (yoksa)
+# Create output directory if it doesn't exist
 DATA_DIR.mkdir(exist_ok=True)
 
 if not VERI_DIR.exists():
-    print(f"❌ HATA: 'veri' klasörü bulunamadı! Aranan yol: {VERI_DIR}")
-    exit()
+    print(f"❌ [ERROR] Raw data directory not found at: {VERI_DIR}")
+    sys.exit(1)
 
 # -----------------------------------------------
-# Kayan Pencere Parametreleri
+# 3. Sliding Window Hyperparameters
 # -----------------------------------------------
-WINDOW_SIZE = 200  # 1 saniye (@ 200Hz)
-WINDOW_STEP = 100  # 0.5 saniye kaydır (%50 overlap)
-MIN_SAMPLES = 300  # Bu sayının altındaki çok kısa dosyaları atla
+WINDOW_SIZE = 200  # 1 second of data (@ 200Hz sampling rate)
+WINDOW_STEP = 100  # 0.5 seconds of shift (50% overlap for smoother detection)
+MIN_SAMPLES = 300  # Threshold to skip corrupted/incomplete files
 
 
-def dosyadan_pencereler(dosya_yolu: str, dosya_tipi_dusme_mi: bool, kisi_id: int):
-    '''Tek bir SisFall dosyasından pencereli örnekler üretir ve DİNAMİK etiketler.'''
-    veri = sisfall_oku(dosya_yolu)
-    if len(veri) < MIN_SAMPLES:
+# -----------------------------------------------
+# 4. Core Logic: Dynamic Time-Stamped Labeling
+# -----------------------------------------------
+def extract_windows_from_file(file_path: str, is_fall_file: bool, subject_id: int):
+    """
+    Slices a continuous raw signal into 1-second overlapping windows.
+    Applies dynamic labeling: Only the exact moment of impact is labeled as a Fall (1).
+    Pre-impact walking and post-impact lying down are labeled as Normal (0).
+    """
+    raw_data = read_sisfall(file_path)
+    if len(raw_data) < MIN_SAMPLES:
         return [], [], []
 
-    ivme = vektor_ivme(veri)
-    ivme_f = butterworth_filtre(ivme)
+    # Pipeline: Vector Magnitude -> Filter
+    accel = calculate_vector_magnitude(raw_data)
+    accel_f = apply_butterworth_filter(accel)
 
-    # GERÇEK ÇARPMA ANINI BUL (Sadece düşme dosyaları için)
-    # Düşme anı, ivmenin (G kuvvetinin) en şiddetli olduğu andır (Tepe noktası)
-    carpma_indeksi = np.argmax(ivme_f) if dosya_tipi_dusme_mi else -1
+    # DETECT REAL IMPACT MOMENT (Peak G-force)
+    # If it's a fall file, find the peak. If ADL, set to -1 (no impact).
+    impact_index = int(np.argmax(np.abs(accel_f))) if is_fall_file else -1
 
-    X_pencere, y_pencere, kisi_pencere = [], [], []
+    x_windows, y_labels, subject_ids = [], [], []
 
-    # Veriyi 1 saniyelik pencerelere bölerek kaydır
-    for start in range(0, len(ivme_f) - WINDOW_SIZE, WINDOW_STEP):
+    # Slide the 1-second window through the entire signal
+    for start in range(0, len(accel_f) - WINDOW_SIZE, WINDOW_STEP):
         end = start + WINDOW_SIZE
-        pencere = ivme_f[start:end]
-        ozellik = ozellik_cikar(pencere)
+        window_data = accel_f[start:end]
 
-        # --- ZAMAN DAMGALI DİNAMİK ETİKETLEME ---
-        dinamik_etiket = 0
+        # Extract the 28 advanced features from utils.py
+        features = extract_signal_features(window_data)
 
-        if dosya_tipi_dusme_mi:
-            # Eğer gerçek çarpma anı, bu pencerenin İÇİNEYSE veya çok yakınındaysa, o zaman bu pencere DÜŞMEDİR.
-            # (Çarpma anının +- 50 örnek yakınına tolerans tanıyoruz)
-            if (start - 50) <= carpma_indeksi <= (end + 50):
-                dinamik_etiket = 1
+        # --- DYNAMIC TIME-STAMPED LABELING ---
+        dynamic_label = 0
+
+        if is_fall_file:
+            # Check if the real impact moment falls INSIDE this specific 1-second window.
+            # We allow a +- 50 sample (~0.25s) buffer around the peak.
+            if (start - 50) <= impact_index <= (end + 50):
+                dynamic_label = 1  # DANGER: Impact detected in this window
             else:
-                # Dosya düşme dosyası olsa bile, teyze şu an sadece yürüyor veya yatıyor!
-                dinamik_etiket = 0
+                dynamic_label = 0  # SAFE: Person is falling but hasn't hit the ground yet, or is lying still
         else:
-            dinamik_etiket = 0  # Zaten normal hareket (ADL) dosyası
+            dynamic_label = 0  # SAFE: Completely normal ADL file
 
-        X_pencere.append(ozellik)
-        y_pencere.append(dinamik_etiket)  # Bütün dosya yerine sadece çarpma anı 1 oldu!
-        kisi_pencere.append(kisi_id)
+        x_windows.append(features)
+        y_labels.append(dynamic_label)
+        subject_ids.append(subject_id)
 
-    return X_pencere, y_pencere, kisi_pencere
-
-
-def sisfall_isle(veri_klasoru):
-    '''Tüm SisFall klasörünü pencereli özellik ve kimlik matrisine dönüştürür.'''
-    X_tum, y_tum, kisi_tum = [], [], []
-
-    print("Veriler ZAMAN DAMGALI etiketleniyor ve Kimlikler Kaydediliyor. Lütfen bekleyin...")
-
-    # RGLOB ile veri klasörü ve altındaki tüm txt dosyalarını otomatik buluruz
-    tum_dosyalar = list(veri_klasoru.rglob("*.txt"))
-
-    for dosya_yolu in tum_dosyalar:
-        dosya_adi = dosya_yolu.name
-
-        # Sadece F (Düşme) ve D (Normal) ile başlayan dosyaları al
-        if not (dosya_adi.startswith('F') or dosya_adi.startswith('D')):
-            continue
-
-        # İsimden kişi numarasını bul (Örn: F01_SA01_R01.txt -> SA01 -> 1)
-        try:
-            kisi_kodu = dosya_adi.split('_')[1]
-            su_anki_kisi = int(kisi_kodu[2:])
-        except:
-            continue
-
-        # Bu bir düşme dosyası mı? (True / False)
-        dosya_tipi_dusme_mi = dosya_adi.startswith('F')
-
-        # Dosya yolunu string'e çevirip pencerelere yolluyoruz
-        X, y, kisi = dosyadan_pencereler(str(dosya_yolu), dosya_tipi_dusme_mi, su_anki_kisi)
-        X_tum.extend(X)
-        y_tum.extend(y)
-        kisi_tum.extend(kisi)
-
-    return np.array(X_tum), np.array(y_tum), np.array(kisi_tum)
+    return x_windows, y_labels, subject_ids
 
 
 # -----------------------------------------------
-# Çalıştırma ve Kaydetme
+# 5. Batch Processing
+# -----------------------------------------------
+def process_sisfall_dataset(raw_dir: Path):
+    """
+    Iterates through all subjects, applies the sliding window,
+    and returns unified feature, label, and subject ID arrays.
+    """
+    x_total, y_total, subjects_total = [], [], []
+
+    print("[INFO] Processing dataset with Time-Stamped Dynamic Labeling...")
+
+    # Use rglob to find all .txt files recursively
+    all_files = list(raw_dir.rglob("*.txt"))
+
+    for file_path in all_files:
+        file_name = file_path.name
+
+        # Process only Fall (F) and ADL (D) files
+        if not (file_name.startswith('F') or file_name.startswith('D')):
+            continue
+
+        # Extract Subject ID (e.g., 'F01_SA01_R01.txt' -> '01' -> 1)
+        try:
+            subject_code = file_name.split('_')[1]
+            current_subject = int(subject_code[2:])
+        except Exception:
+            continue
+
+        is_fall_file = file_name.startswith('F')
+
+        # Extract windows and append to the master lists
+        x_win, y_lab, sub_id = extract_windows_from_file(str(file_path), is_fall_file, current_subject)
+        x_total.extend(x_win)
+        y_total.extend(y_lab)
+        subjects_total.extend(sub_id)
+
+    return np.array(x_total), np.array(y_total), np.array(subjects_total)
+
+
+# -----------------------------------------------
+# 6. Execution & Export
 # -----------------------------------------------
 if __name__ == '__main__':
-    X, y, k = sisfall_isle(VERI_DIR)
+    X, y, subject_groups = process_sisfall_dataset(VERI_DIR)
 
-    print(f"\n--- İŞLEM TAMAMLANDI ---")
-    print(f"Oluşturulan toplam pencere (örnek) sayısı: {len(X)}")
-    print(f"GERÇEK Çarpma Anı (Düşme) Pencereleri:   {sum(y == 1)}")
-    print(f"Normal Hareket (Yürüme/Yatma) Pencereleri: {sum(y == 0)}")
+    print(f"\n" + "=" * 40)
+    print("      SLIDING WINDOW PROCESSING COMPLETE")
+    print("=" * 40)
+    print(f"Total windows generated:       {len(X)}")
+    print(f"TRUE IMPACT (Fall) Windows:    {sum(y == 1)}")
+    print(f"NORMAL/ADL (Safe) Windows:     {sum(y == 0)}")
 
-    # Dosyaları proje ana dizinindeki 'data' klasörüne kaydet
+    # Export matrices to the /data directory for ML training & LOSO-CV
     np.save(DATA_DIR / "X_pencereli.npy", X)
     np.save(DATA_DIR / "y_pencereli.npy", y)
-    np.save(DATA_DIR / "kisi_id_pencereli.npy", k)
+    np.save(DATA_DIR / "kisi_id_pencereli.npy", subject_groups)
 
-    print(f"\n✅ MÜKEMMEL TEMİZLİKTEKİ Veriler ve LOSO Kimlikleri '{DATA_DIR}' klasörüne kaydedildi!")
+    print(f"\n✅ High-fidelity data and LOSO Subject IDs successfully saved to: {DATA_DIR.name}/")
