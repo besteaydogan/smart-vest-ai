@@ -1,88 +1,81 @@
+import os
 import numpy as np
 import matplotlib.pyplot as plt
 import joblib
+from pathlib import Path
 from sklearn.metrics import precision_recall_curve
 from sklearn.model_selection import train_test_split
-from pathlib import Path
 
 # -----------------------------------------------
-# 0. Dinamik Klasör Yapılandırması
+# 0. DYNAMIC PATH CONFIGURATION
 # -----------------------------------------------
+# Automatically detects the project root folder
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 MODELS_DIR = BASE_DIR / "models"
 REPORTS_DIR = BASE_DIR / "reports"
 
-# Raporlar klasörü yoksa oluştur
-REPORTS_DIR.mkdir(exist_ok=True)
+# Create directories if they don't exist
+for folder in [DATA_DIR, MODELS_DIR, REPORTS_DIR]:
+    folder.mkdir(exist_ok=True)
 
 # -----------------------------------------------
-# 1. Veriler ve Model Yükleniyor
+# 1. DATA AND MODEL LOADING
 # -----------------------------------------------
-print("1. Veriler ve Model Yükleniyor...")
+print("[INFO] Loading system components...")
 
 try:
     X = np.load(DATA_DIR / "X_pencereli.npy")
     y = np.load(DATA_DIR / "y_pencereli.npy")
-
     scaler = joblib.load(MODELS_DIR / 'scaler.pkl')
     model = joblib.load(MODELS_DIR / 'best_model.pkl')
 except FileNotFoundError as e:
-    print(f"❌ HATA: Dosyalar bulunamadı! Lütfen 'data' ve 'models' klasörlerini kontrol et.\nDetay: {e}")
+    print(f"❌ FATAL ERROR: Required files missing in {DATA_DIR} or {MODELS_DIR}!")
+    print(f"Details: {e}")
     exit()
 
-# Test setini ayır
-# (Eğitimle aynı random_state=42 kullanarak tutarlılığı koruyoruz)
+# Split test set
 _, X_test, _, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
 
 # -----------------------------------------------
-# 2. Ölçeklendirme ve Olasılık Tahminleri
+# 2. EVALUATION & CALCULATIONS
 # -----------------------------------------------
-print("2. Ölçeklendirme ve Olasılık Tahminleri Yapılıyor...")
+print("[INFO] Calculating AI confidence scores...")
 X_test_scaled = scaler.transform(X_test)
+y_scores = model.predict_proba(X_test_scaled)[:, 1]
 
-# Yapay zekanın her pencere için 0-1 arası ürettiği 'eminlik' skorunu alıyoruz
-y_olasiliklar = model.predict_proba(X_test_scaled)[:, 1]
+# Calculate metrics across all thresholds
+precision, recall, thresholds = precision_recall_curve(y_test, y_scores)
 
 # -----------------------------------------------
-# 3. Eşik (Threshold) Grafiği Çizimi
+# 3. VISUALIZATION AND REPORTING
 # -----------------------------------------------
-print("3. Eşik (Threshold) Grafiği Çiziliyor...")
-precision, recall, thresholds = precision_recall_curve(y_test, y_olasiliklar)
-
 plt.figure(figsize=(12, 7))
 
-# Hassasiyet (Precision): "Düşme dediğinde ne kadar haklı?"
-plt.plot(thresholds, precision[:-1], "b--", label="Hassasiyet / Precision (Yanlış Alarm Yaratmama)", linewidth=2.5)
+plt.plot(thresholds, precision[:-1], color='dodgerblue', linestyle='--',
+         label="Precision (False Alarm Prevention)", linewidth=2)
+plt.plot(thresholds, recall[:-1], color='seagreen', linestyle='-',
+         label="Recall (Safety/Sensitivity)", linewidth=2)
 
-# Duyarlılık (Recall): "Düşmeleri ne kadar kaçırmıyor?"
-plt.plot(thresholds, recall[:-1], "g-", label="Duyarlılık / Recall (Düşmeleri Kaçırmama)", linewidth=2.5)
+# Mark the operational threshold
+DEPLOYMENT_THRESHOLD = 0.70
+plt.axvline(x=DEPLOYMENT_THRESHOLD, color='firebrick', linestyle=':',
+            label=f'Deployment Threshold ({DEPLOYMENT_THRESHOLD*100}%)', lw=2)
 
-# Bizim seçtiğimiz %70 eşik noktasını grafikte işaretleyelim
-# Not: Önceki stres testinde 0.85 kullanmıştık, bu grafiğe göre jüriye nedenini açıklayabilirsin
-secilen_esik = 0.70
-plt.axvline(x=secilen_esik, color='darkred', linestyle=':', label=f'Operasyonel Eşik (%{secilen_esik * 100:.0f})', lw=2)
-
-# Grafiği profesyonel hale getir
-plt.title("AKILLI YELEK: KARAR EŞİĞİ (THRESHOLD) OPTİMİZASYON EĞRİSİ", fontsize=16, fontweight='bold',
-          color='midnightblue')
-plt.xlabel("Karar Eşiği (Yapay Zekanın Eminlik Seviyesi)", fontsize=12)
-plt.ylabel("Başarı Oranı", fontsize=12)
-plt.legend(loc="lower left", frameon=True, shadow=True)
-plt.grid(True, linestyle='--', alpha=0.7)
-plt.xlim([0, 1])
-plt.ylim([0, 1.05])
-
-# Grafik üzerine not ekleyelim (Opsiyonel ama jüri sever)
-plt.annotate('İdeal Denge Bölgesi', xy=(0.5, 0.9), xytext=(0.1, 0.4),
-             arrowprops=dict(facecolor='black', shrink=0.05, width=1),
-             fontsize=10, fontweight='bold')
-
+# Professional Formatting
+plt.title("SMART VEST: AI DECISION ANALYSIS", fontsize=14, fontweight='bold')
+plt.xlabel("Confidence Level", fontsize=11)
+plt.ylabel("Metric Score", fontsize=11)
+plt.legend(loc="lower left", frameon=True)
+plt.grid(True, which='both', linestyle=':', alpha=0.6)
 plt.tight_layout()
 
-# Kayıt yolu
-rapor_yolu = REPORTS_DIR / 'Tubitak_Esik_Optimizasyonu.png'
-plt.savefig(rapor_yolu, dpi=300)
+# Dynamic Saving
+report_path = REPORTS_DIR / 'Threshold_Optimization_Report.png'
+plt.savefig(report_path, dpi=300)
 
-print(f"\n✅ Harika! Optimizasyon grafiği şuraya kaydedildi: {rapor_yolu}")
+print(f"\n✅ SUCCESS!")
+print(f"📍 Report saved to: {report_path}")
+print(f"📍 Deployment Threshold set at: {DEPLOYMENT_THRESHOLD}")
+
 plt.show()
