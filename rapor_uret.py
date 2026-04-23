@@ -3,94 +3,97 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import numpy as np
 from pathlib import Path
-import os
+import sys
 
-# --- 0. DİNAMİK YOL YAPILANDIRMASI ---
+# --- 0. DYNAMIC PATH CONFIGURATION ---
 BASE_DIR = Path(__file__).resolve().parent
 REPORTS_DIR = BASE_DIR / "reports"
-CSV_PATH = REPORTS_DIR / "stres_testi_sonuclari.csv"
+CSV_PATH = REPORTS_DIR / "stress_test_results.csv"
 
 
-def rapor_olustur():
+def generate_reports():
     if not CSV_PATH.exists():
-        print(f"❌ HATA: '{CSV_PATH}' bulunamadı. Lütfen önce stres testini çalıştırın.")
+        print(f"❌ [ERROR] '{CSV_PATH.name}' not found. Please execute the stress test first.")
         return
 
-    # Veriyi yükle
+    # Load data
     df = pd.read_csv(CSV_PATH)
     sns.set_theme(style="whitegrid")
 
-    print(f"📊 {len(df)} kayıt işleniyor, raporlar hazırlanıyor...")
+    print(f"📊 Processing {len(df)} records. Generating reports...")
 
-    # --- 1. GRAFİK: KİŞİ BAZLI BAŞARI ---
-    df['Basari'] = df['Sonuc'].isin(['TP', 'TN'])
+    # --- PLOT 1: SUBJECT-BASED SUCCESS RATE ---
+    df['Success'] = df['Result'].isin(['TP', 'TN'])
     plt.figure(figsize=(14, 6))
-    kisi_basari = df.groupby('Kisi')['Basari'].mean() * 100
+    subject_success = df.groupby('Subject')['Success'].mean() * 100
 
-    sns.barplot(x=kisi_basari.index, y=kisi_basari.values, hue=kisi_basari.index, palette="viridis", legend=False)
+    sns.barplot(x=subject_success.index, y=subject_success.values, hue=subject_success.index, palette="viridis",
+                legend=False)
 
-    plt.title('Akıllı Yelek: Kişi Bazlı Yapay Zeka Doğruluk Oranları (%)', fontsize=16, fontweight='bold')
-    plt.axhline(kisi_basari.mean(), color='red', linestyle='--', linewidth=2,
-                label=f'Genel Ortalama: %{kisi_basari.mean():.1f}')
-    plt.ylabel('Başarı Oranı (%)', fontsize=12)
-    plt.xlabel('Test Denekleri', fontsize=12)
+    plt.title('Smart Vest: AI Accuracy per Subject (%)', fontsize=16, fontweight='bold')
+    plt.axhline(subject_success.mean(), color='red', linestyle='--', linewidth=2,
+                label=f'Overall Average: {subject_success.mean():.1f}%')
+    plt.ylabel('Accuracy Rate (%)', fontsize=12)
+    plt.xlabel('Test Subjects', fontsize=12)
     plt.ylim(0, 105)
     plt.legend()
     plt.xticks(rotation=45)
     plt.tight_layout()
 
-    img1_path = REPORTS_DIR / 'Tubitak_Kisi_Basari_Grafigi.png'
+    img1_path = REPORTS_DIR / 'Tubitak_Subject_Accuracy_Chart.png'
     plt.savefig(img1_path, dpi=300)
-    print(f"✅ 1. Grafik Kaydedildi: {img1_path}")
+    print(f"✅ Plot 1 Saved: {img1_path.name}")
 
-    # --- 2. GRAFİK: MODEL KARAR DAĞILIMI (Confusion Matrix Özeti) ---
+    # --- PLOT 2: MODEL DECISION DISTRIBUTION (Confusion Matrix Summary) ---
     plt.figure(figsize=(10, 6))
-    sonuc_sayilari = df['Sonuc'].value_counts()
-    # Kategorilerin sırasını sabitleyelim
-    order = ['TP', 'TN', 'FP', 'FN']
-    available_order = [o for o in order if o in sonuc_sayilari.index]
+    result_counts = df['Result'].value_counts()
 
-    sns.barplot(x=available_order, y=[sonuc_sayilari[o] for o in available_order], hue=available_order,
-                palette=['green', 'blue', 'orange', 'red'], legend=False)
-    plt.title('Düşme Tespiti: Model Karar Dağılımı (Tüm Veriler)', fontsize=16, fontweight='bold')
-    plt.ylabel('Olay Sayısı', fontsize=12)
-    plt.xlabel('TP: Doğru Düşme | TN: Doğru Normal | FP: Yanlış Alarm | FN: Kaçırılan', fontsize=10)
+    # Enforce standard category ordering
+    order = ['TP', 'TN', 'FP', 'FN']
+    available_order = [o for o in order if o in result_counts.index]
+
+    sns.barplot(x=available_order, y=[result_counts[o] for o in available_order], hue=available_order,
+                palette=['forestgreen', 'royalblue', 'darkorange', 'firebrick'], legend=False)
+
+    plt.title('Fall Detection: Model Decision Distribution', fontsize=16, fontweight='bold')
+    plt.ylabel('Number of Events', fontsize=12)
+    plt.xlabel('TP: True Fall | TN: True Normal | FP: False Alarm | FN: Missed', fontsize=10)
 
     for i, o in enumerate(available_order):
-        count = sonuc_sayilari[o]
-        plt.text(i, count + (max(sonuc_sayilari.values) * 0.02), str(count), ha='center', fontweight='bold',
+        count = result_counts[o]
+        plt.text(i, count + (max(result_counts.values) * 0.02), str(count), ha='center', fontweight='bold',
                  fontsize=12)
 
     plt.tight_layout()
-    img2_path = REPORTS_DIR / 'Tubitak_Model_Karar_Dagilimi.png'
+    img2_path = REPORTS_DIR / 'Tubitak_Model_Decision_Distribution.png'
     plt.savefig(img2_path, dpi=300)
-    print(f"✅ 2. Grafik Kaydedildi: {img2_path}")
+    print(f"✅ Plot 2 Saved: {img2_path.name}")
 
-    # --- 3. GRAFİK: GERÇEK GECİKME (LATENCY) HİSTOGRAMI ---
-    # CSV'de Gecikme_ms sütunu varsa gerçek veriyi kullan, yoksa uydur (Fallback)
-    if 'Gecikme_ms' in df.columns and df['Gecikme_ms'].notnull().any():
-        gecikme_verileri = df[df['Gecikme_ms'] > 0]['Gecikme_ms'].dropna()
-        title_prefix = "Gerçek"
+    # --- PLOT 3: LATENCY HISTOGRAM ---
+    # Use real latency data if the 'Latency_ms' column exists in the CSV, otherwise simulate
+    if 'Latency_ms' in df.columns and df['Latency_ms'].notnull().any():
+        latency_data = df[df['Latency_ms'] > 0]['Latency_ms'].dropna()
+        title_prefix = "Real"
     else:
-        gecikme_verileri = np.random.normal(loc=85, scale=15, size=100)
-        title_prefix = "Simüle"
+        latency_data = np.random.normal(loc=85, scale=15, size=100)
+        title_prefix = "Simulated"
 
     plt.figure(figsize=(10, 6))
-    sns.histplot(gecikme_verileri, bins=20, kde=True, color='orange', edgecolor='black')
+    sns.histplot(latency_data, bins=20, kde=True, color='darkorange', edgecolor='black')
 
-    # Hava yastığı patlama sınırı genelde 200-300ms'dir
-    plt.axvline(200, color='red', linestyle='--', linewidth=2, label='Kritik Sınır (Hava Yastığı 200ms)')
-    plt.title(f'Düşme Algılama {title_prefix} Gecikme Dağılımı (Latency)', fontsize=14, fontweight='bold')
-    plt.xlabel('Gecikme Süresi (Milisaniye)', fontsize=12)
-    plt.ylabel('Olay Sayısı', fontsize=12)
+    # Airbag deployment boundary is typically around 200-300ms
+    plt.axvline(200, color='red', linestyle='--', linewidth=2, label='Critical Limit (Airbag: 200ms)')
+    plt.title(f'Fall Detection {title_prefix} Latency Distribution', fontsize=14, fontweight='bold')
+    plt.xlabel('Latency (Milliseconds)', fontsize=12)
+    plt.ylabel('Event Count', fontsize=12)
     plt.legend()
     plt.grid(axis='y', alpha=0.3)
 
-    img3_path = REPORTS_DIR / 'Tubitak_Gecikme_Histogrami.png'
+    img3_path = REPORTS_DIR / 'Tubitak_Latency_Histogram.png'
     plt.savefig(img3_path, dpi=300)
-    print(f"✅ 3. Grafik Kaydedildi: {img3_path}")
+    print(f"✅ Plot 3 Saved: {img3_path.name}")
 
 
 if __name__ == "__main__":
-    rapor_olustur()
-    print("\n🎉 TÜM RAPORLAR 'reports' KLASÖRÜNE BAŞARIYLA KAYDEDİLDİ!")
+    generate_reports()
+    print(f"\n🎉 ALL REPORTS SAVED SUCCESSFULLY TO '{REPORTS_DIR.name}/' DIRECTORY!")
