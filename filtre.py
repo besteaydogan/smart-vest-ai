@@ -1,71 +1,63 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.signal import butter, filtfilt
+from pathlib import Path
 
 # -----------------------------------------------
-# Daha önce ürettiğimiz veriyi tekrar üretelim
+# DYNAMIC PATH CONFIGURATION
 # -----------------------------------------------
-fs = 100  # örnekleme frekansı (Hz)
-t = np.arange(0, 10, 1/fs)
-
-yurume = np.sin(2 * np.pi * 2 * t) * 1.5
-oturma = np.random.normal(0, 0.1, len(t))
-dusme = np.zeros(len(t))
-dusme[int(7*fs):int(7.5*fs)] = 8.0
-
-ivme = np.zeros(len(t))
-ivme[:int(4*fs)]            = yurume[:int(4*fs)]
-ivme[int(4*fs):int(7*fs)]   = oturma[int(4*fs):int(7*fs)]
-ivme[int(7*fs):]            = dusme[int(7*fs):]
-
-# Gürültü ekle
-gurultu = np.random.normal(0, 0.2, len(t))
-ivme_gurultulu = ivme + gurultu
+BASE_DIR = Path(__file__).resolve().parent
+REPORTS_DIR = BASE_DIR / "reports"
+REPORTS_DIR.mkdir(exist_ok=True)
 
 # -----------------------------------------------
-# Butterworth Filtresi
+# SIGNAL GENERATION
 # -----------------------------------------------
-# cutoff → bu frekansın üzerindeki gürültüyü temizle
-# order  → filtrenin gücü (yüksek = daha sert temizleme)
+FS = 100
+t = np.arange(0, 10, 1 / FS)
 
-def butterworth_filtre(veri, cutoff=10, fs=100, order=4):
-    nyquist = fs / 2                        # Nyquist frekansı
-    normal_cutoff = cutoff / nyquist        # normalize et
-    b, a = butter(order, normal_cutoff, btype='low')  # filtre katsayıları
-    filtered = filtfilt(b, a, veri)         # filtreyi uygula
-    return filtered
 
-ivme_filtrelenmis = butterworth_filtre(ivme_gurultulu)
+def create_sample_signal():
+    walking = np.sin(2 * np.pi * 2 * t) * 1.5
+    sitting = np.random.normal(0, 0.1, len(t))
+    falling = np.zeros(len(t))
+    falling[int(7 * FS):int(7.5 * FS)] = 8.0
+
+    clean = np.concatenate([walking[:int(4 * FS)], sitting[:int(3 * FS)], falling[int(7 * FS):]])
+    noise = np.random.normal(0, 0.2, len(t))
+    return clean + noise
+
+
+raw_data = create_sample_signal()
+
 
 # -----------------------------------------------
-# Grafiği çiz — ham veri vs filtrelenmiş veri
+# FILTER LOGIC
 # -----------------------------------------------
-fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
+def apply_butterworth(data, cutoff=10, fs=100):
+    nyq = 0.5 * fs
+    low = cutoff / nyq
+    b, a = butter(4, low, btype='low')
+    return filtfilt(b, a, data)
 
-# Üst grafik: Ham (gürültülü) veri
-ax1.plot(t, ivme_gurultulu, color='gray', linewidth=0.7, label='Ham veri (gürültülü)')
-ax1.axvspan(0, 4, alpha=0.1, color='green')
-ax1.axvspan(4, 7, alpha=0.1, color='blue')
-ax1.axvspan(7, 10, alpha=0.1, color='red')
-ax1.set_title('Ham Veri (Gürültülü)')
-ax1.set_ylabel('İvme (m/s²)')
-ax1.legend()
-ax1.grid(True)
 
-# Alt grafik: Filtrelenmiş veri
-ax2.plot(t, ivme_filtrelenmis, color='steelblue', linewidth=1.2, label='Filtrelenmiş veri')
-ax2.axvspan(0, 4, alpha=0.1, color='green', label='Yürüme')
-ax2.axvspan(4, 7, alpha=0.1, color='blue', label='Oturma')
-ax2.axvspan(7, 10, alpha=0.1, color='red', label='Düşme')
-ax2.set_title('Filtrelenmiş Veri (Butterworth)')
-ax2.set_xlabel('Zaman (saniye)')
-ax2.set_ylabel('İvme (m/s²)')
-ax2.legend()
-ax2.grid(True)
+filtered_data = apply_butterworth(raw_data, fs=FS)
 
-plt.tight_layout()
+# -----------------------------------------------
+# EXPORTING VISUAL ANALYSIS
+# -----------------------------------------------
+plt.figure(figsize=(10, 6))
+plt.plot(t, raw_data, alpha=0.5, label='Raw', color='gray')
+plt.plot(t, filtered_data, label='Filtered', color='crimson', linewidth=1.5)
+plt.title("Signal Processing: Butterworth Filter Performance")
+plt.xlabel("Time (s)")
+plt.ylabel("Amplitude")
+plt.legend()
+plt.grid(True, alpha=0.3)
+
+# SAVE TO REPORTS
+output_path = REPORTS_DIR / "signal_filter_analysis.png"
+plt.savefig(output_path, dpi=300)
+
+print(f"✅ Filter analysis report saved to: {output_path}")
 plt.show()
-
-print("Filtre uygulandı!")
-print(f"Ham veri maksimum değeri:         {max(ivme_gurultulu):.2f} m/s²")
-print(f"Filtrelenmiş veri maksimum değeri: {max(ivme_filtrelenmis):.2f} m/s²")
