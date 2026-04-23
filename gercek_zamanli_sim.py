@@ -1,123 +1,140 @@
 import numpy as np
 import matplotlib.pyplot as plt
 import time
-import os
 import sys
 from pathlib import Path
 
-# Motoru ve yardımcı fonksiyonları içeri aktar
+# Import the engine and centralized utilities
 try:
-    from pencere_motoru import AkilliYelekMotoru
-    from utils import sisfall_oku, vektor_ivme
-except ImportError:
-    print("[HATA] Lütfen 'pencere_motoru.py' ve 'utils.py' dosyalarının bu klasörde olduğundan emin ol.")
-    sys.exit()
+    from pencere_motoru import SmartVestEngine  # Make sure your engine file is named this
+    from utils import read_sisfall, calculate_vector_magnitude
+except ImportError as e:
+    print(f"❌ [ERROR] Import failed: {e}")
+    print("Ensure 'smart_vest_engine.py' and 'utils.py' are in the same directory.")
+    sys.exit(1)
 
 # -----------------------------------------------
-# 0. Dinamik Dosya Seçimi
+# 0. DYNAMIC FILE SELECTION
 # -----------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
-VERI_DIR = BASE_DIR / "veri"
+DATA_DIR = BASE_DIR / "veri"
 
-# 'veri' klasöründeki ilk düşme (F) dosyasını otomatik bul
-dusme_dosyalari = list(VERI_DIR.rglob("F*.txt"))
+# Automatically find the first available fall file (F*.txt)
+fall_files = list(DATA_DIR.rglob("F*.txt"))
 
-if len(dusme_dosyalari) > 0:
-    DOSYA_YOLU = dusme_dosyalari[0]  # Listeden ilk dosyayı çek
-    print(f"[BİLGİ] Gerçek SisFall dosyası bulundu ve yükleniyor: {DOSYA_YOLU.name}")
-    GERCEK_VERI_VAR = True
+if fall_files:
+    FILE_PATH = fall_files[0]
+    print(f"[INFO] Real SisFall file located: {FILE_PATH.name}")
+    REAL_DATA_AVAILABLE = True
 else:
-    print(f"[UYARI] '{VERI_DIR}' içinde hiç düşme dosyası bulunamadı! Simülasyon SAHTE veri ile başlatılıyor...")
-    GERCEK_VERI_VAR = False
-    DOSYA_YOLU = None
+    print(f"⚠️ [WARNING] No fall files found in '{DATA_DIR}'!")
+    print("Simulation will start using SYNTHETIC fallback data...")
+    REAL_DATA_AVAILABLE = False
+    FILE_PATH = None
 
 FS = 200
 
 
 # -----------------------------------------------
-# 1. Simüle Edilmiş MQTT İstemcisi
+# 1. IoT CLOUD CONNECTION (MOCK)
 # -----------------------------------------------
 class MockMQTTClient:
+    """Simulates an IoT Cloud connection via MQTT protocol."""
+
     def __init__(self):
-        self.bagli = False
+        self.connected = False
 
     def connect(self):
-        print("[MQTT] Sunucuya bağlanılıyor (Simülasyon)...")
-        self.bagli = True
-        print("[MQTT] Bağlantı başarılı!")
+        print("[MQTT] Initializing connection to cloud server...")
+        time.sleep(0.5)  # Simulate network delay
+        self.connected = True
+        print("[MQTT] ✅ Connection established successfully!")
 
     def publish(self, topic, message):
-        if self.bagli:
-            print(f"\n>>>> [MQTT GÖNDERİLDİ] Topic: {topic} | Mesaj: {message} <<<<\n")
+        if self.connected:
+            print(f"\n🚨 >>>> [MQTT PUBLISH] Topic: {topic} | Payload: {message} <<<< 🚨\n")
 
 
-# --- SİSTEMİ BAŞLAT ---
-motor = AkilliYelekMotoru(karar_sikligi=20)
+# -----------------------------------------------
+# 2. SYSTEM INITIALIZATION
+# -----------------------------------------------
+# decision_interval=20 means the AI runs a check every 0.1s (at 200Hz)
+engine = SmartVestEngine(decision_interval=20)
 mqtt = MockMQTTClient()
 mqtt.connect()
 
-if GERCEK_VERI_VAR:
-    ham_veri = sisfall_oku(str(DOSYA_YOLU))
-    ivme_akisi = vektor_ivme(ham_veri)
+if REAL_DATA_AVAILABLE:
+    raw_data = read_sisfall(str(FILE_PATH))
+    accel_stream = calculate_vector_magnitude(raw_data)
 else:
-    # DOSYA BULUNAMAZSA DEVREYE GİRECEK SAHTE VERİ
-    t_sahte = np.arange(0, 15, 1 / FS)
-    ivme_akisi = np.random.normal(0, 0.5, len(t_sahte))
-    ivme_akisi[int(7.0 * FS):int(7.2 * FS)] = 8.5
+    # SYNTHETIC FALLBACK (If no files are found)
+    t_mock = np.arange(0, 15, 1 / FS)
+    accel_stream = np.random.normal(0, 0.5, len(t_mock))
+    accel_stream[int(7.0 * FS):int(7.2 * FS)] = 8.5  # Simulate impact at 7s
 
-toplam_veri_sayisi = len(ivme_akisi)
-t_ekseni = np.arange(toplam_veri_sayisi) / FS
+total_samples = len(accel_stream)
+time_axis = np.arange(total_samples) / FS
 
-# --- MOTORU ARKA PLANDA ÇALIŞTIR ---
-print("\n[MOTOR] Veriler işleniyor, lütfen bekleyin...")
-basla = time.time()
+# -----------------------------------------------
+# 3. REAL-TIME ENGINE EXECUTION
+# -----------------------------------------------
+print("\n[ENGINE] Processing real-time sensor stream...")
+start_exec = time.time()
 
-y_durum_data = []
-dusme_yakalandi = False
-dusme_ani_sn = None
+state_history = []
+fall_captured = False
+detection_timestamp = None
 
-for i, ivme in enumerate(ivme_akisi):
-    durum = motor.veri_ekle_ve_kontrol_et(ivme)
+for i, accel_val in enumerate(accel_stream):
+    # Feed data to the engine byte-by-byte
+    status = engine.add_data_and_check(accel_val)
 
-    if durum == 0 and len(y_durum_data) > 0:
-        y_durum_data.append(y_durum_data[-1])
-    elif durum == 0:
-        y_durum_data.append(1)
+    # Track AI state history for plotting
+    if status == 0 and len(state_history) > 0:
+        state_history.append(state_history[-1])
+    elif status == 0:
+        state_history.append(1)  # Default to Normal
     else:
-        y_durum_data.append(durum)
+        state_history.append(status)
 
-    if durum == 2 and not dusme_yakalandi:
-        dusme_yakalandi = True
-        dusme_ani_sn = i / FS
-        # MQTT ile uyarıyı fırlat
-        mqtt.publish("akilli_yelek/alarm", f'{{"durum": "DUSME", "zaman_sn": {dusme_ani_sn:.2f}}}')
+    # Trigger IoT Alarm on the VERY FIRST fall detection
+    if status == 2 and not fall_captured:
+        fall_captured = True
+        detection_timestamp = i / FS
+        mqtt.publish("smart_vest/alarm", f'{{"status": "CRITICAL_FALL", "timestamp_sec": {detection_timestamp:.2f}}}')
 
-bitir = time.time()
-print(f"[MOTOR] İşlem tamamlandı. (Süre: {(bitir - basla):.2f} saniye)")
+end_exec = time.time()
+print(f"[ENGINE] Stream processing complete. (Execution time: {(end_exec - start_exec):.3f} seconds)")
 
-# --- SONUCU ÇİZ ---
-fig, (ax_sinyal, ax_durum) = plt.subplots(2, 1, figsize=(12, 7), gridspec_kw={'height_ratios': [3, 1]}, sharex=True)
-fig.canvas.manager.set_window_title('Akıllı Yelek Simülasyon Sonucu')
+# -----------------------------------------------
+# 4. VISUALIZATION DASHBOARD
+# -----------------------------------------------
+fig, (ax_sig, ax_state) = plt.subplots(2, 1, figsize=(12, 7), gridspec_kw={'height_ratios': [3, 1]}, sharex=True)
+fig.canvas.manager.set_window_title('Smart Vest IoT Engine Simulation')
 
-ax_sinyal.plot(t_ekseni, ivme_akisi, color='steelblue', lw=1.5, label='Vektörel İvme')
-ax_sinyal.axhline(4.0, color='orange', linestyle=':', alpha=0.8, label='Hibrit Uyku Eşiği (4.0)')
-ax_sinyal.axhline(6.0, color='red', linestyle='--', alpha=0.5, label='Kritik Eşik (6.0)')
+# Plot 1: Sensor Stream
+ax_sig.plot(time_axis, accel_stream, color='steelblue', lw=1.5, label='Dynamic Vector Acceleration')
+ax_sig.axhline(4.0, color='darkorange', linestyle=':', alpha=0.8, label='Hybrid Sleep Wake-up (4.0)')
+ax_sig.axhline(6.0, color='firebrick', linestyle='--', alpha=0.5, label='Critical FSM Threshold (6.0)')
 
-if dusme_yakalandi:
-    ax_sinyal.axvline(dusme_ani_sn, color='darkred', lw=2, label=f'Alarm Anı ({dusme_ani_sn:.2f}s)')
-    ax_sinyal.set_facecolor('#ffe6e6')
-ax_sinyal.set_title(f"Sensör Akışı (Vektörel İvme) - {DOSYA_YOLU.name if GERCEK_VERI_VAR else 'SAHTE VERİ'}")
-ax_sinyal.set_ylabel("İvme (m/s²)")
-ax_sinyal.legend(loc='upper right')
-ax_sinyal.grid(True, linestyle=':', alpha=0.6)
+if fall_captured:
+    ax_sig.axvline(detection_timestamp, color='darkred', lw=2.5, label=f'Alarm Triggered @ {detection_timestamp:.2f}s')
+    ax_sig.set_facecolor('#fff0f0')  # Danger tint
 
-ax_durum.step(t_ekseni, y_durum_data, color='darkred' if dusme_yakalandi else 'green', lw=2)
-ax_durum.set_ylim(0.5, 2.5)
-ax_durum.set_yticks([1, 2])
-ax_durum.set_yticklabels(['Normal (1)', 'DÜŞME! (2)'])
-ax_durum.set_title("Yapay Zeka Karar Geçmişi")
-ax_durum.set_xlabel("Zaman (saniye)")
-ax_durum.grid(True, axis='y', linestyle=':', alpha=0.6)
+title_suffix = FILE_PATH.name if REAL_DATA_AVAILABLE else "SYNTHETIC FALLBACK"
+ax_sig.set_title(f"Real-Time Sensor Stream ({title_suffix})", fontweight='bold')
+ax_sig.set_ylabel("Acceleration (m/s²)")
+ax_sig.legend(loc='upper right')
+ax_sig.grid(True, linestyle=':', alpha=0.6)
+
+# Plot 2: AI Decision Timeline
+ax_state.step(time_axis, state_history, color='firebrick' if fall_captured else 'seagreen', lw=2)
+ax_state.set_ylim(0.5, 2.5)
+ax_state.set_yticks([1, 2])
+ax_state.set_yticklabels(['Normal (1)', 'FALL DETECTED (2)'], fontweight='bold')
+ax_state.set_title("Edge AI Decision Timeline")
+ax_state.set_xlabel("Time (seconds)")
+ax_state.grid(True, axis='y', linestyle=':', alpha=0.6)
 
 plt.tight_layout()
 plt.show()
