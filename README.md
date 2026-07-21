@@ -1,300 +1,497 @@
-# 🛡️ Smart Vest: AI-Powered Fall Detection System
+# Smart Vest AI
 
-Bu proje, yaşlı bireylerin düşme anında hızlı müdahale alabilmesi için geliştirilmiş, **ESP32-S3** tabanlı ve **Yapay Zeka** destekli bir akıllı düşme önleme yeleği prototipidir. Sistem, ivmeölçer verilerini gerçek zamanlı olarak işleyerek düşme olayını milisaniyeler içinde tespit eder.
+An embedded fall-detection prototype that processes accelerometer data, classifies potential fall events using a Random Forest model, and prepares the trained model for deployment on an ESP32-S3.
 
-> **Başarı Notu:** Yapılan Leave-One-Subject-Out (LOSO) testlerinde **%98.15** genel doğruluk oranına ulaşılmıştır.
+The project combines signal preprocessing, feature engineering, subject-independent model evaluation, finite-state post-processing, and embedded model export.
 
----
+> Developed as a university capstone project in collaboration with the project team.
 
-## 📋 İçindekiler
+## Overview
 
-1. [Gereksinimler](#-gereksinimler)
-2. [Google Colab ile Çalıştırma (Önerilen)](#-google-colab-ile-çalıştırma-önerilen)
-3. [Yerel Ortamda Çalıştırma](#-yerel-ortamda-çalıştırma)
-4. [Pipeline Aşamaları](#-pipeline-aşamaları)
-5. [Algoritma ve Hibrit Yaklaşım](#-algoritma-ve-hibrit-yaklaşım)
-6. [Klasör Yapısı](#-klasör-yapısı)
+Falls can create serious health risks, particularly for older adults and people who require assisted living support. Conventional monitoring systems may depend on cameras, manual observation, or continuously connected infrastructure.
 
----
+This project explores a wearable approach that processes inertial sensor data and identifies fall-like movement patterns locally.
 
-## 📦 Gereksinimler
+The current implementation is an engineering prototype. It is not a medical device and has not undergone clinical validation.
 
-### Python Kütüphaneleri
+## Proposed Solution
 
-```bash
-pip install pandas numpy scipy scikit-learn joblib matplotlib seaborn micromlgen kaggle
+The system uses accelerometer data to detect potential fall events through the following pipeline:
+
+1. Sensor signals are filtered and divided into overlapping time windows.
+2. Statistical and frequency-domain features are extracted.
+3. A Random Forest model classifies each window.
+4. A finite-state mechanism confirms consecutive fall predictions.
+5. The trained model is converted into a C++ header for ESP32-S3 integration.
+6. A confirmed fall can be used to trigger an alarm or protective mechanism.
+
+## System Architecture
+
+```text
+SisFall Dataset
+       │
+       ▼
+Signal Filtering
+       │
+       ▼
+1-Second Windows
+50% Overlap
+       │
+       ▼
+Feature Extraction
+       │
+       ▼
+Random Forest Training
+       │
+       ▼
+LOSO Evaluation
+       │
+       ▼
+Threshold and FSM Filtering
+       │
+       ▼
+C++ Model Export
+       │
+       ▼
+ESP32-S3 Inference Prototype
 ```
 
-| Kütüphane | Kullanım Amacı |
+## Key Features
+
+- SisFall dataset preprocessing
+- Butterworth signal filtering
+- Sliding-window segmentation
+- Statistical and frequency-domain feature extraction
+- Random Forest classification
+- Leave-One-Subject-Out cross-validation
+- Confidence-threshold analysis
+- Finite-state fall confirmation
+- Real-time stream simulation
+- Model conversion for ESP32-S3
+- Stress testing and report generation
+
+## Technology Stack
+
+| Area | Technologies |
 |---|---|
-| `pandas` / `numpy` | Veri okuma ve matris işlemleri |
-| `scipy` | Butterworth dijital filtreleme |
-| `scikit-learn` | Random Forest model eğitimi ve değerlendirme |
-| `joblib` | Eğitilmiş modeli `.pkl` olarak kaydetme/yükleme |
-| `matplotlib` / `seaborn` | Grafik ve ROC eğrisi görselleştirme |
-| `micromlgen` | Eğitilmiş modeli ESP32 için C++ `.h` dosyasına dönüştürme |
-| `kaggle` | SisFall veri setini otomatik indirme |
+| Programming | Python, C++ |
+| Data Processing | pandas, NumPy, SciPy |
+| Machine Learning | scikit-learn |
+| Visualization | Matplotlib |
+| Model Persistence | joblib |
+| Embedded Model Export | micromlgen |
+| Target Hardware | ESP32-S3 |
+| Dataset | SisFall |
 
----
+## Dataset
 
-## ☁️ Google Colab ile Çalıştırma (Önerilen)
+The project uses the SisFall dataset, which contains inertial sensor recordings collected from multiple participants performing daily activities and simulated falls.
 
-Projeyi en hızlı şekilde çalıştırmak için Google Colab kullanımı önerilir. Aşağıdaki adımları sırasıyla takip edin.
+The dataset includes:
 
-### Adım 1 — Google Drive'ı Bağlayın
+- Activities of daily living
+- Different simulated fall scenarios
+- Recordings from multiple participants
+- High-frequency inertial sensor measurements
 
-```python
-from google.colab import drive
-drive.mount('/content/drive')
+The evaluation pipeline uses subject-independent validation to reduce the risk of reporting results that depend on data from the same participant appearing in both the training and test sets.
+
+The SisFall dataset is not stored directly in this repository and must be downloaded separately.
+
+## Data Preprocessing
+
+Raw sensor data is processed through a reusable preprocessing pipeline.
+
+### Signal Filtering
+
+A Butterworth filter is applied to reduce high-frequency noise in the sensor signals.
+
+### Windowing
+
+The filtered signals are divided into:
+
+- 1-second windows
+- 50% overlap between consecutive windows
+
+This produces a sequence of partially overlapping samples suitable for near-real-time classification.
+
+### Feature Extraction
+
+The model uses time-domain and frequency-domain features, including:
+
+- Mean
+- Standard deviation
+- Minimum and maximum values
+- Signal-magnitude-related features
+- Skewness
+- Kurtosis
+- Frequency-domain characteristics
+
+The offline experimentation pipeline uses 28 extracted features. The embedded configuration may use a reduced feature set depending on memory and processing constraints.
+
+## Machine Learning Model
+
+A Random Forest classifier is used because it:
+
+- Performs well on structured numerical features
+- Captures non-linear relationships
+- Requires limited preprocessing
+- Provides feature-importance information
+- Can be converted into C++ code for embedded inference
+
+The training pipeline includes:
+
+- Feature preparation
+- Optional normalization
+- Model training
+- Model persistence
+- Validation
+- Threshold analysis
+- Embedded model export
+
+## Evaluation
+
+The primary evaluation method is Leave-One-Subject-Out cross-validation.
+
+In each iteration:
+
+1. One participant is reserved for testing.
+2. The remaining participants are used for training.
+3. The process is repeated for every participant.
+4. The results are aggregated.
+
+This method measures how well the system generalizes to a person who was not included in the training data.
+
+### Documented LOSO Results
+
+| Metric | Result |
+|---|---:|
+| Accuracy | 95.69% |
+| Precision | 92.91% |
+| Recall | 89.65% |
+| F1-score | 91.25% |
+
+These results represent the documented offline LOSO evaluation.
+
+Results obtained after confidence-threshold tuning, sequential confirmation, or FSM-based filtering should not be compared directly with the raw classifier results because they use different decision procedures.
+
+## Real-Time Decision Pipeline
+
+A single model prediction is not treated as a confirmed fall. The decision pipeline contains three stages.
+
+### 1. Activity Threshold
+
+A lightweight threshold check can be used to avoid unnecessary model inference during low-activity periods.
+
+This strategy is intended to reduce computational workload. Hardware-level energy savings have not yet been benchmarked.
+
+### 2. Random Forest Classification
+
+When the activation threshold is exceeded, features are extracted from the latest sensor-data window and evaluated by the Random Forest model.
+
+### 3. FSM-Based Confirmation
+
+A finite-state mechanism requires multiple consecutive fall predictions before confirming an event.
+
+This reduces the effect of isolated false positives caused by sudden but non-fall movements.
+
+The experimental configuration uses:
+
+- A configurable confidence threshold
+- Sequential prediction confirmation
+- A configurable number of consecutive fall windows
+
+These values are experimental parameters rather than universal or clinical thresholds.
+
+## Embedded Deployment
+
+The trained scikit-learn model can be converted into a C++ header using `micromlgen`.
+
+```text
+best_model.pkl
+      │
+      ▼
+micromlgen
+      │
+      ▼
+model.h
+      │
+      ▼
+ESP32-S3 Firmware
 ```
 
-### Adım 2 — Çalışma Klasörünü Oluşturun
+The exported model can then be included in an Arduino or ESP-IDF project.
 
-```python
-import os
+Hardware-level validation should include:
 
-kalici_yol = '/content/drive/MyDrive/smart_vest_workspace'
-os.makedirs(kalici_yol, exist_ok=True)
+- Inference latency
+- Flash usage
+- RAM usage
+- Feature-extraction cost
+- Sensor-sampling stability
+- Energy consumption
+- Offline and embedded prediction consistency
 
-%cd /content/drive/MyDrive/smart_vest_workspace
+## Project Structure
+
+```text
+smart_vest_ai/
+│
+├── models/
+│   ├── best_model.pkl
+│   ├── scaler.pkl
+│   └── model.h
+│
+├── reports/
+│   ├── *.csv
+│   └── *.png
+│
+├── utils.py
+├── preprocess.py
+├── train_model.py
+├── evaluate.py
+├── loso_testi.py
+├── fsm_optimize.py
+├── esik_analizi.py
+├── pencere_motoru.py
+├── realtime_classifier.py
+├── stres_testi_hizli.py
+├── stres_testi.py
+├── model_translator.py
+├── rapor_uret.py
+├── requirements.txt
+└── README.md
 ```
 
-### Adım 3 — Kaggle API Kimlik Bilgilerini Tanımlayın
+Generated model files, local datasets, credentials, virtual environments, and cache files should not be committed to the repository.
 
-Kaggle hesabınızdan API token'ı indirin (`kaggle.json`) ve bilgileri aşağıya girin:
+## Installation
 
-```python
-import os
+### Requirements
 
-os.environ['KAGGLE_USERNAME'] = "kaggle_kullanici_adiniz"
-os.environ['KAGGLE_KEY']      = "kaggle_api_tokeniniz"
+- Python 3.10 or later
+- Git
+- Optional: Google Colab
+- Optional: ESP32 development environment
 
-print("Kaggle API kimlik bilgileri başarıyla tanımlandı!")
-```
-
-> 💡 **Token nasıl alınır?** → [kaggle.com](https://www.kaggle.com) → Account → API → **Create New Token**
-
-### Adım 4 — SisFall Veri Setini İndirin ve Çıkarın
+### Clone the Repository
 
 ```bash
-!kaggle datasets download -d kushajm/sisfall-dataset-fall-detection
-!unzip -q sisfall-dataset-fall-detection.zip -d dataset/
+git clone https://github.com/besteaydogan/smart_vest_ai.git
+cd smart_vest_ai
 ```
 
-Beklenen klasör yapısı:
+### Create a Virtual Environment
 
-```
-smart_vest_workspace/
-└── dataset/
-    └── SisFall_dataset/
-        ├── SA01/
-        │   ├── D01_SA01_R01.txt   ← Düşme verisi (D ile başlar)
-        │   └── F01_SA01_R01.txt   ← Günlük aktivite verisi (F ile başlar)
-        └── ...
-```
-
-### Adım 5 — Kütüphaneleri Yükleyin
+Windows:
 
 ```bash
-!pip install pandas numpy scipy scikit-learn joblib matplotlib seaborn micromlgen kaggle
-```
-
----
-
-## 🖥️ Yerel Ortamda Çalıştırma
-
-### Adım 1 — Depoyu Klonlayın
-
-```bash
-git clone https://github.com/besteaydogan/smart_vest.git
-cd smart_vest
-```
-
-### Adım 2 — Sanal Ortam Kurun
-
-```bash
-# Sanal ortam oluşturma
 python -m venv .venv
-
-# Aktif etme — Windows
 .venv\Scripts\activate
+```
 
-# Aktif etme — macOS / Linux
+macOS or Linux:
+
+```bash
+python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-### Adım 3 — Bağımlılıkları Yükleyin
+### Install Dependencies
+
+If a `requirements.txt` file is available:
 
 ```bash
-pip install pandas numpy scipy scikit-learn joblib matplotlib seaborn micromlgen kaggle
+pip install -r requirements.txt
 ```
 
-### Adım 4 — Veri Setini Yerleştirin
+The main dependencies can also be installed manually:
 
-SisFall veri setini [Kaggle](https://www.kaggle.com/datasets/kushajm/sisfall-dataset-fall-detection) üzerinden indirip aşağıdaki yapıya yerleştirin:
-
+```bash
+pip install pandas numpy scipy scikit-learn joblib matplotlib micromlgen kaggle
 ```
-smart_vest/
-└── veri/
+
+## Dataset Setup
+
+Download the SisFall dataset separately and place it under a local data directory.
+
+Example:
+
+```text
+smart_vest_ai/
+└── data/
     └── sisfall/
         └── SisFall_dataset/
-            └── SA01/
-                └── D01_SA01_R01.txt
+            ├── SA01/
+            ├── SA02/
+            └── ...
 ```
 
----
+Depending on the current script configuration, you may need to update the dataset path or use the existing `veri/sisfall/` directory structure.
 
-## 🔄 Pipeline Aşamaları
+Do not commit:
 
-Aşağıdaki betikler **sırasıyla** çalıştırılmalıdır. Her biri bir öncekinin çıktısını girdi olarak kullanır.
+- Kaggle credentials
+- Dataset archives
+- Extracted dataset files
+- API tokens
+- Local virtual environments
+- Generated cache files
+- Large generated model artifacts
 
-### Aşama 1 — Merkezi Kütüphane
+Kaggle credentials should be configured using environment variables or the standard Kaggle configuration file.
+
+macOS or Linux:
 
 ```bash
-python utils.py
+export KAGGLE_USERNAME="your_username"
+export KAGGLE_KEY="your_api_key"
 ```
 
-> Veri okuma, Butterworth filtreleme ve özellik çıkarma fonksiyonları tek merkeze toplandı. Tüm diğer betikler bu dosyayı içe aktarır.
+Windows PowerShell:
 
----
+```powershell
+$env:KAGGLE_USERNAME="your_username"
+$env:KAGGLE_KEY="your_api_key"
+```
 
-### Aşama 2 — Veri Ön İşleme
+Never place real credentials directly in source files.
+
+## Running the Pipeline
+
+The scripts should be executed according to their dependencies.
+
+### 1. Preprocess the Dataset
 
 ```bash
 python preprocess.py
 ```
 
-> Ham sensör kayıtlarını **1 saniyelik, %50 kaydırmalı** pencerelere böler. Çıktı: ~113.000 pencere örneği.
-
----
-
-### Aşama 3 — Model Eğitimi
+### 2. Train the Model
 
 ```bash
 python train_model.py
 ```
 
-> `StandardScaler` ile normalizasyon yapılır, Random Forest eğitilir ve `models/best_model.pkl` olarak kaydedilir.
-
----
-
-### Aşama 4 — Model Değerlendirme
+### 3. Evaluate the Model
 
 ```bash
 python evaluate.py
 ```
 
-**Çıktılar:**
-- ROC Eğrisi (AUC: 0.820)
-- Karmaşıklık Matrisi — 6.076 düşme doğru yakalandı
-- En kritik özellik: **Maksimum İvme** değeri
+### 4. Run LOSO Validation
 
----
+```bash
+python loso_testi.py
+```
 
-### Aşama 5 — FSM Optimizasyonu
+### 5. Analyze Confidence Thresholds
+
+```bash
+python esik_analizi.py
+```
+
+### 6. Optimize FSM Parameters
 
 ```bash
 python fsm_optimize.py
 ```
 
-> "Süre Eşiği = 5 pencere" kuralıyla tek seferlik ani sarsıntılar filtrelenir; yanlış pozitifler bastırılır.
-
----
-
-### Aşama 6 — Gerçek Zamanlı Simülasyon
+### 7. Run the Real-Time Simulation
 
 ```bash
 python pencere_motoru.py
 python realtime_classifier.py
 ```
 
-> Akan sensör verisini ESP32 buffer mantığıyla işleyerek düşme anını tespit eder ve hava yastığı alarmını tetikler.
+### 8. Run Stress Tests
 
----
-
-### Aşama 7 — Stres Testi
+Quick test:
 
 ```bash
-# Hızlı doğrulama (tek dosya)
 python stres_testi_hizli.py
+```
 
-# Kapsamlı stres testi (tüm veri seti)
+Full test:
+
+```bash
 python stres_testi.py
 ```
 
----
-
-### Aşama 8 — LOSO Testi
-
-```bash
-python loso_testi.py
-```
-
-> Leave-One-Subject-Out yöntemiyle kişiden bağımsız genelleme ölçülür. **%98.15** doğruluk bu aşamada elde edilmiştir.
-
----
-
-### Aşama 9 — ESP32 için Model Dönüşümü
+### 9. Export the Model for ESP32-S3
 
 ```bash
 python model_translator.py
 ```
 
-> `micromlgen` ile eğitilmiş `.pkl` modeli, ESP32-S3 Arduino projesine dahil edilebilir `models/model.h` C++ header dosyasına dönüştürülür.
-
----
-
-### Aşama 10 — Rapor Üretimi
+### 10. Generate Reports
 
 ```bash
 python rapor_uret.py
 ```
 
-> Stres testi sonuçlarını `reports/` klasörüne CSV ve grafik olarak kaydeder.
+Some scripts depend on outputs created by previous stages. File paths and model parameters may need to be configured according to the local environment.
 
----
+## Project Context
 
-## 🧠 Algoritma ve Hibrit Yaklaşım
+This project was developed as a university capstone project in collaboration with the project team and within the Misutech development environment.
 
-Sistem, batarya ömrünü maksimumda tutmak ve yanlış alarmları en aza indirmek için üç aşamalı hibrit bir karar mekanizması kullanır:
+The repository represents the machine-learning and embedded-inference preparation components of the broader smart-vest prototype.
 
-1. **Hibrit Uyku Modu (Eşik Değer Kontrolü):** İvme vektörünün büyüklüğü **4.0 m/s²** eşiğini aşmadığı sürece AI modeli pasif bekler. İşlemci yükü ve batarya tüketimi azalır.
+## My Contributions
 
-2. **Yapay Zeka Analizi (Random Forest):** Kritik eşik aşıldığında, son 1 saniyelik veri penceresinden **28 farklı zaman ve frekans domeni özelliği** çıkarılır (istatistiksel, FFT bazlı, çarpıklık/basıklık). Eğitilmiş model bu özellikleri analiz ederek **%85 güven eşiği** ile karar verir.
+My responsibilities included work related to:
 
-3. **FSM Filtresi:** Modelin "DÜŞME" kararı en az **5 ardışık pencerede** tutarlıysa gerçek alarm tetiklenir; tek seferlik yanlış pozitifler bastırılır.
+- Dataset preparation and analysis
+- Signal preprocessing
+- Sliding-window design
+- Feature-engineering experiments
+- Random Forest training and evaluation
+- LOSO validation
+- Confidence-threshold and false-positive analysis
+- Real-time decision-flow simulation
+- ESP32-S3 deployment preparation
+- Technical documentation and project reporting
 
----
+Hardware, interface, mechanical, and system-integration components were developed collaboratively within the project team.
 
-## 📂 Klasör Yapısı
+## Limitations
 
-```
-smart_vest/
-│
-├── models/
-│   ├── best_model.pkl        # Eğitilmiş Random Forest modeli
-│   ├── scaler.pkl            # StandardScaler nesnesi
-│   └── model.h               # ESP32-S3 için C++ header (micromlgen çıktısı)
-│
-├── veri/
-│   └── sisfall/              # SisFall ham veri seti (manuel olarak eklenmelidir)
-│
-├── reports/
-│   ├── stres_sonuclari.csv   # Stres testi çıktıları
-│   └── *.png                 # ROC eğrisi ve başarı grafikleri
-│
-├── utils.py                  # Filtreleme ve özellik çıkarma (merkezi kütüphane)
-├── preprocess.py             # Pencere tabanlı veri hazırlama
-├── train_model.py            # Model eğitimi
-├── evaluate.py               # Değerlendirme ve görselleştirme
-├── fsm_optimize.py           # FSM durum makinesi optimizasyonu
-├── pencere_motoru.py         # Gerçek zamanlı karar motorunun Python simülasyonu
-├── realtime_classifier.py    # ESP32 buffer mantıklı sınıflandırıcı
-├── stres_testi_hizli.py      # Hızlı doğrulama betiği
-├── stres_testi.py            # Kapsamlı stres testi
-├── loso_testi.py             # Leave-One-Subject-Out değerlendirmesi
-├── model_translator.py       # .pkl → C++ .h dönüştürücü (micromlgen)
-├── esik_analizi.py           # Güven eşiği optimizasyonu
-├── rapor_uret.py             # CSV ve grafik rapor üretimi
-└── README.md                 # Proje dokümantasyonu
-```
+- The reported results are primarily based on offline dataset evaluation.
+- Clinical or medical validation has not been conducted.
+- Performance may change with different sensor placements.
+- The dataset may not represent every real-world fall pattern.
+- Hardware latency and energy consumption require further measurement.
+- The protective mechanism has not been validated as a certified safety system.
+- Threshold and FSM parameters may require user-specific calibration.
+- Offline model performance does not guarantee identical embedded performance.
+- Real-world false-positive and false-negative rates require controlled hardware testing.
+
+## Roadmap
+
+- Validate inference directly on ESP32-S3
+- Measure latency, memory usage, and energy consumption
+- Integrate live IMU sensor input
+- Compare offline and embedded predictions
+- Evaluate quantized or smaller models
+- Add BLE or LTE-M communication
+- Implement remote alert delivery
+- Conduct controlled hardware tests
+- Improve experiment reproducibility
+- Add automated tests for preprocessing and feature extraction
+- Add CI checks for the model pipeline
+- Standardize configuration and dataset paths
+
+## Disclaimer
+
+This repository contains an educational and research prototype.
+
+It is not a medical device, a clinically validated monitoring system, a certified safety system, or a substitute for professional healthcare monitoring.
+
+Do not rely on this prototype as the sole mechanism for detecting or responding to medical emergencies.
+
+## License
+
+An appropriate software license has not yet been added.
+
+Dataset usage remains subject to the original SisFall dataset terms and licensing conditions.
