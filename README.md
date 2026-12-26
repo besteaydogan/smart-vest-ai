@@ -162,18 +162,42 @@ In each iteration:
 
 This method measures how well the system generalizes to a person who was not included in the training data.
 
-### Documented LOSO Results
+### Archived results and score provenance
+
+The **91.25% F1** entry first appeared in a [README-only revision](https://github.com/besteaydogan/smart-vest-ai/commit/ff5f499eea2124bd22656323e1f2c7cb62478b9f). The tracked outputs leave that value without a traceable experiment. The [first README](https://github.com/besteaydogan/smart-vest-ai/blob/ab374e74f8417e5381d62992596bc07105328770/README.md#L227-L233) reported **98.15% mean accuracy**, which matches the archived LOSO CSV.
+
+| Archived experiment | Unit and aggregation | Accuracy | Fall F1 |
+| --- | --- | ---: | ---: |
+| [LOSO CSV](reports/loso_cv_sonuclari.csv) | Unweighted mean over 23 recorded group rows | 98.15% | 77.28% |
+| [Fast stress-test CSV](reports/stres_testi_sonuclari_hizli.csv) | Pooled confusion counts over 3,537 recordings | 91.91% | 92.13% |
+
+Run `python loso_testi.py --archived` to recalculate both rows from the tracked CSVs. This command uses the Python standard library. The archived LOSO CSV contains group scores only, so its pooled F1 cannot be recovered from that file.
+
+### Reproduce the participant-held-out experiment
+
+Install the pinned evaluation dependencies with `python -m pip install -r requirements-loso.txt`. Use Python 3.13 to match the reference run. With the [SisFall recordings](https://doi.org/10.3390/s17010198) extracted locally, run this from the repository root.
+
+```bash
+python loso_testi.py --dataset-dir veri/sisfall/SisFall_dataset
+```
+
+The command extracts 28 features per 200-sample window with a 100-sample step and uses the repository’s peak-based fall labels. Each fold fits its own scaler and a 100-tree Random Forest with seed `42` using only the training participants. The evaluation keeps full participant IDs, including `SA01` and `SE01`. It excludes recordings whose subject folder and filename disagree and lists those paths in the run summary.
+
+The command writes one confusion-count and metric row per participant to `reports/loso-reproduction/folds.csv`. The accompanying `summary.json` records the input fingerprint, preprocessing and model settings, package versions, pooled window metrics, and mean F1 across participants with at least one fall-labeled window. Participants without fall windows still contribute false positives and true negatives to the pooled metrics. File-level stress-test scores use a different prediction unit.
+
+### Verified full-dataset run
+
+The run evaluated **149,392 windows from 38 participants** using 4,500 recordings. Five recordings were excluded because their filenames and subject folders disagreed.
 
 | Metric | Result |
-|---|---:|
-| Accuracy | 95.69% |
-| Precision | 92.91% |
-| Recall | 89.65% |
-| F1-score | 91.25% |
+| --- | ---: |
+| Pooled window accuracy | 98.16% |
+| Pooled fall precision | 70.35% |
+| Pooled fall recall | 85.22% |
+| **Pooled fall F1** | **77.07%** |
+| Mean F1 across the 24 participants with fall windows | 79.85% |
 
-These results represent the documented offline LOSO evaluation.
-
-Results obtained after confidence-threshold tuning, sequential confirmation, or FSM-based filtering should not be compared directly with the raw classifier results because they use different decision procedures.
+Use the [reference summary](reports/loso-reference/summary.json) to compare the dataset fingerprint and pooled counts, and the [per-participant results](reports/loso-reference/folds.csv) to inspect each fold.
 
 ## Real-Time Decision Pipeline
 
@@ -235,7 +259,7 @@ Hardware-level validation should include:
 ## Project Structure
 
 ```text
-smart_vest_ai/
+smart-vest-ai/
 │
 ├── models/
 │   ├── best_model.pkl
@@ -259,7 +283,7 @@ smart_vest_ai/
 ├── stres_testi.py
 ├── model_translator.py
 ├── rapor_uret.py
-├── requirements.txt
+├── requirements-loso.txt
 └── README.md
 ```
 
@@ -277,8 +301,8 @@ Generated model files, local datasets, credentials, virtual environments, and ca
 ### Clone the Repository
 
 ```bash
-git clone https://github.com/besteaydogan/smart_vest_ai.git
-cd smart_vest_ai
+git clone https://github.com/besteaydogan/smart-vest-ai.git
+cd smart-vest-ai
 ```
 
 ### Create a Virtual Environment
@@ -299,13 +323,13 @@ source .venv/bin/activate
 
 ### Install Dependencies
 
-If a `requirements.txt` file is available:
+For the pinned LOSO evaluation:
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements-loso.txt
 ```
 
-The main dependencies can also be installed manually:
+For the other training, reporting and embedded export scripts:
 
 ```bash
 pip install pandas numpy scipy scikit-learn joblib matplotlib micromlgen kaggle
@@ -313,13 +337,13 @@ pip install pandas numpy scipy scikit-learn joblib matplotlib micromlgen kaggle
 
 ## Dataset Setup
 
-Download the SisFall dataset separately and place it under a local data directory.
+Obtain the raw [SisFall dataset](https://doi.org/10.3390/s17010198) and extract it locally. The following layout works with the evaluation command and the standalone preprocessing script.
 
 Example:
 
 ```text
-smart_vest_ai/
-└── data/
+smart-vest-ai/
+└── veri/
     └── sisfall/
         └── SisFall_dataset/
             ├── SA01/
@@ -327,7 +351,7 @@ smart_vest_ai/
             └── ...
 ```
 
-Depending on the current script configuration, you may need to update the dataset path or use the existing `veri/sisfall/` directory structure.
+For the evaluation command, pass another extracted path with `--dataset-dir` if your recordings are stored elsewhere.
 
 Do not commit:
 
@@ -382,8 +406,10 @@ python evaluate.py
 ### 4. Run LOSO Validation
 
 ```bash
-python loso_testi.py
+python loso_testi.py --dataset-dir veri/sisfall/SisFall_dataset
 ```
+
+You can run this command directly from the raw recordings. It performs its own preprocessing and training. To reuse window arrays generated by the current `preprocess.py`, run `python loso_testi.py` without a dataset path. Regenerate older arrays with numeric participant IDs before reusing them.
 
 ### 5. Analyze Confidence Thresholds
 
