@@ -1,0 +1,50 @@
+{
+  "protocol": "participant-held-out-window-classifier",
+  "source": {
+    "kind": "raw-sisfall",
+    "recordings": 4500,
+    "recordings_sha256": "f7ad95bcf0c0a4caf4ad708afb6eaa8aa19f856cdc18f654bd50791b50ff4cbb",
+    "excluded_conflicting_participant_ids": [
+      "SA15/D17_SE15_R01.txt",
+      "SA15/D17_SE15_R02.txt",
+      "SA15/D17_SE15_R03.txt",
+      "SA15/D17_SE15_R04.txt",
+      "SA15/D17_SE15_R05.txt"
+    ],
+    "window_samples": 200,
+    "window_step_samples": 100,
+    "impact_margin_samples": 50,
+    "min_recording_samples": 300,
+    "sample_rate_hz": 200,
+    "filter_cutoff_hz": 10,
+    "filter_order": 4
+  },
+  "versions": {
+    "python": "3.13.5",
+    "numpy": "2.3.5",
+    "scipy": "1.17.1",
+    "scikit-learn": "1.8.0",
+    "joblib": "1.5.3",
+    "threadpoolctl": "3.6.0"
+  },
+  "random_forest": {
+    "n_estimators": 100,
+    "max_depth": 15,
+    "random_state": 42,
+    "class_weight": "balanced"
+  },
+  "folds": 38,
+  "folds_with_fall_windows": 24,
+  "windows": 149392,
+  "pooled": {
+    "tn": 142033,
+    "fp": 1945,
+    "fn": 800,
+    "tp": 4614,
+    "accuracy": 0.9816255221163115,
+    "precision": 0.7034608934288763,
+    "recall": 0.8522349464351681,
+    "f1": 0.7707341518416437
+  },
+  "mean_f1_folds_with_fall_windows": 0.7985075818115558
+}
